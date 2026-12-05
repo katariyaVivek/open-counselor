@@ -106,6 +106,12 @@ Owner-only, read-only views of the ledger at `/panel`, built for a phone:
 - **Counselors**: sessions, answers, errors, and tokens per counselor, plus who
   is available right now
 
+<p>
+  <img src="../../docs/screenshots/1-sessions-light.png" width="240" alt="Sessions list">
+  <img src="../../docs/screenshots/2-session-dark.png" width="240" alt="Session detail, dark mode">
+  <img src="../../docs/screenshots/4-counselors.png" width="240" alt="Counselor stats">
+</p>
+
 Log in by pasting the panel token; the hub sets a signed, HttpOnly, `SameSite=Strict`
 cookie for 30 days. Rotating the token logs every browser out. Set it with:
 
