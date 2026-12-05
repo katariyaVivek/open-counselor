@@ -7,9 +7,10 @@ remote MCP to convene a council of AI models. Runs on Cloudflare's free plan.
 - **One Durable Object per council session**, so sessions survive restarts and resume
 - **D1 ledger**: append-only records of cases, councils, opinions, syntheses, events
 - **Control panel** at `/panel`: browse sessions and transcripts from a phone
-- **Counselors**: Workers AI models (free daily allocation) and, optionally,
-  Gemini via a free-tier API key. Subscription-backed counselors come later,
-  through runners (see [`docs/PLAN-v0.md`](../../docs/PLAN-v0.md)).
+- **Counselors**: subscription CLIs through runners (Codex today, see
+  [`docs/runner-oracle.md`](../../docs/runner-oracle.md)), Gemini via a
+  free-tier API key, and optionally Workers AI models (free daily allocation;
+  off by default, set `WORKERS_AI_MODELS` to turn them on).
 
 ## Tools
 

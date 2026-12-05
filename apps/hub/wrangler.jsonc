@@ -34,11 +34,11 @@
   "ai": { "binding": "AI" },
 
   "vars": {
-    // Comma-separated Workers AI models; each becomes one counselor. Different
-    // model makers on purpose. The default council takes the first available
-    // counselors (Gemini first when its key is set); the rest can be requested
-    // by id. All of these run on the Workers Free plan (checked 2026-12-05).
-    "WORKERS_AI_MODELS": "@cf/openai/gpt-oss-120b,@cf/qwen/qwen3.8-27b,@cf/meta/llama-4-scout-17b-16e-instruct,@cf/mistralai/mistral-small-3.1-24b-instruct",
+    // Comma-separated Workers AI models; each becomes one counselor. Empty
+    // turns Workers AI off. Off since 2026-12-05 by owner's choice (too weak
+    // next to subscription models). To turn back on, list models, e.g.
+    // "@cf/openai/gpt-oss-120b,@cf/qwen/qwen3.8-27b" (Workers Free plan).
+    "WORKERS_AI_MODELS": "",
     // Used only when the GEMINI_API_KEY secret is set.
     "GEMINI_MODEL": "gemini-flash-latest",
     // Test-only counselors that answer instantly without calling a model.
