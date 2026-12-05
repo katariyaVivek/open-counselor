@@ -156,9 +156,8 @@ The engine is **always-on and hosted**, not dependent on the owner's computer
 being switched on. Agents work at any hour, often in the cloud, and the owner
 shouldn't have to keep a PC running for them to get counsel.
 
-- **Hosted by default:** engine, records, and control panel run on a small
-  cloud deployment the owner controls (their own account on a hosting provider
-  and a managed database).
+- **Hosted by default:** engine, records, and control panel run on the owner's
+  own account on a hosting provider, on free tiers where possible.
 - **Runs locally too:** the same engine can run on a laptop or home server for
   owners who prefer that. Nothing in the design assumes either.
 - **Keys stay with the owner:** API keys are stored encrypted in the owner's own
@@ -169,10 +168,27 @@ shouldn't have to keep a PC running for them to get counsel.
   are stored as resumable steps, so a timeout, restart, or dropped connection
   doesn't lose work, and a seeker can come back later for the result.
 
-Consequence for "bring your own council": in a hosted engine, **API keys are
-the practical path.** Consumer subscriptions are usually tied to an interactive
-login on a specific machine, which a hosted engine can't do cleanly (and may be
-against provider terms). Subscription support stays an open question.
+### Hub and runners
+
+The engine is split in two so it can be always-on, free to host, and still use
+the owner's subscriptions:
+
+- **Hub (always on, serverless).** MCP endpoint, sessions, records, control
+  panel. Runs on a free serverless platform. Calls API-based counselors
+  directly (free tiers, or paid keys when the owner has them).
+- **Runners (wherever a login can live).** A small process that drives the
+  **official** CLIs of the owner's subscriptions (Claude Code, Codex, Gemini
+  CLI) in answer-only mode. Runners connect *out* to the hub and pick up work,
+  so they need no open ports. A runner can live on a free-tier VM (always on)
+  or on the owner's own machine (online when it's on).
+
+The hub never handles subscription credentials; they stay inside each official
+CLI on the runner. Subscription-backed counselors only serve the owner's own
+agents, never other people's (provider terms apply and change often). Councils
+convene with whichever counselors are online; work for an offline runner waits
+in the queue or is skipped after a timeout.
+
+See [`docs/PLAN-v0.md`](docs/PLAN-v0.md) for the first build.
 
 ## Interface (first sketch)
 
@@ -194,9 +210,10 @@ Counselor-side:
 
 ## Open questions
 
-- **Auth for subscriptions:** API keys are easy. Subscriptions (vs. API access)
-  may need official CLIs/SDKs or provider-approved integrations; check each
-  provider's terms.
+- **Subscription terms:** runners drive official CLIs for the owner's personal
+  use, but providers' rules on automated/headless use of consumer plans keep
+  changing. Each subscription adapter is checked against current terms before
+  it's enabled.
 - **Case format:** how much structure does a Case need to transfer context
   cheaply and reliably?
 - **Code access:** do counselors see a read-only snapshot of the repo, only
