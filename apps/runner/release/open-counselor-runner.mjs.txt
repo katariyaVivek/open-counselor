@@ -4,9 +4,9 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 var PROMPT_TAIL = "Answer the case above as a counselor, following the instructions. Do not run tools.";
-function codexAdapter(bin = "codex", model) {
+function codexAdapter(bin = "codex", model, effort, id = "codex") {
   return {
-    id: "codex",
+    id,
     bin,
     args: (outFile) => [
       "exec",
@@ -17,6 +17,7 @@ function codexAdapter(bin = "codex", model) {
       "--color",
       "never",
       ...model ? ["--model", model] : [],
+      ...effort ? ["--config", `model_reasoning_effort="${effort}"`] : [],
       "--output-last-message",
       outFile,
       "-"
@@ -128,10 +129,25 @@ function loadConfig(env = process.env) {
     counselors: (env.OC_COUNSELORS ?? "codex,gemini-cli").split(",").map((s) => s.trim()).filter(Boolean),
     maxConcurrency: Math.max(1, Number(env.OC_MAX_CONCURRENCY ?? 2) || 2),
     codexBin: env.OC_CODEX_BIN ?? "codex",
-    codexModel: env.OC_CODEX_MODEL || void 0,
+    codexModels: parseCodexModels(env.OC_CODEX_MODELS ?? env.OC_CODEX_MODEL ?? ""),
     geminiBin: env.OC_GEMINI_BIN ?? "gemini",
     geminiModel: env.OC_GEMINI_MODEL || void 0
   };
+}
+var MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/;
+var EFFORT_RE = /^[a-z]{1,16}$/;
+function parseCodexModels(raw) {
+  const out = [];
+  for (const entry of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
+    const [model, effort, ...rest] = entry.split(":").map((s) => s.trim());
+    if (rest.length || !MODEL_RE.test(model) || effort !== void 0 && !EFFORT_RE.test(effort)) {
+      throw new Error(`OC_CODEX_MODELS: bad entry "${entry}" (expected model or model:effort, e.g. gpt-6.2-sol:medium)`);
+    }
+    const id = (effort ? `${model}-${effort}` : model).toLowerCase().replace(/[^a-z0-9._-]/g, "-").slice(0, 41);
+    if (out.some((v) => v.id === id)) throw new Error(`OC_CODEX_MODELS: "${entry}" is listed twice`);
+    out.push({ id, model, effort });
+  }
+  return out;
 }
 function runnerSocketUrl(hubUrl) {
   return `${hubUrl.replace(/^http/, "ws")}/runner`;
@@ -349,25 +365,37 @@ var Runner = class {
 // src/main.ts
 async function main() {
   const config = loadConfig();
-  const known = {
-    codex: codexAdapter(config.codexBin, config.codexModel),
-    "gemini-cli": geminiCliAdapter(config.geminiBin, config.geminiModel)
-  };
   const ready = [];
-  for (const id of config.counselors) {
-    const adapter = known[id];
-    if (!adapter) {
-      console.warn(`unknown counselor "${id}" (known: ${Object.keys(known).join(", ")}); skipping`);
+  const versions = /* @__PURE__ */ new Map();
+  const versionOf = async (bin) => {
+    if (!versions.has(bin)) versions.set(bin, await detectVersion(bin));
+    return versions.get(bin);
+  };
+  for (const name of config.counselors) {
+    let entries;
+    if (name === "codex") {
+      entries = config.codexModels.length ? config.codexModels.map((v) => ({
+        adapter: codexAdapter(config.codexBin, v.model, v.effort, v.id),
+        label: v.effort ? `${v.model} \xB7 ${v.effort}` : v.model
+      })) : [{ adapter: codexAdapter(config.codexBin) }];
+    } else if (name === "gemini-cli") {
+      entries = [{ adapter: geminiCliAdapter(config.geminiBin, config.geminiModel), label: config.geminiModel }];
+    } else {
+      console.warn(`unknown counselor "${name}" (known: codex, gemini-cli); skipping`);
       continue;
     }
-    const version = await detectVersion(adapter.bin);
+    const version = await versionOf(entries[0].adapter.bin);
     if (!version) {
-      console.warn(`${id}: "${adapter.bin}" is not installed or not on PATH; skipping`);
+      console.warn(`${name}: "${entries[0].adapter.bin}" is not installed or not on PATH; skipping`);
       continue;
     }
-    const model = version.toLowerCase().includes(id.split("-")[0]) ? version : `${id} ${version}`;
-    ready.push({ adapter, info: { id, model: model.slice(0, 100) } });
-    console.log(`${id}: ${version}`);
+    console.log(`${name}: ${version}`);
+    const tool = version.toLowerCase().includes(name.split("-")[0]) ? version : `${name} ${version}`;
+    for (const { adapter, label } of entries) {
+      const model = label ? `${label} (${tool})` : tool;
+      ready.push({ adapter, info: { id: adapter.id, model: model.slice(0, 100) } });
+      console.log(`  counselor ${adapter.id}: ${model}`);
+    }
   }
   if (!ready.length) throw new Error("no counselor CLIs are available on this machine");
   const runner = new Runner({

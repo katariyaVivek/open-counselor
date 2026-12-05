@@ -9,6 +9,8 @@ if (prompt.includes("FAIL")) { console.error("Error: not logged in. Run codex lo
 if (prompt.includes("SLEEP")) { setTimeout(() => {}, 60_000); }
 else {
   let answer = `codex answer (sandbox=${args[args.indexOf("--sandbox") + 1]}, token env=${process.env.OC_RUNNER_TOKEN ? "SET" : "unset"})`;
+  if (args.includes("--model")) answer += ` model=${args[args.indexOf("--model") + 1]}`;
+  if (args.includes("--config")) answer += ` config=${args[args.indexOf("--config") + 1]}`;
   if (prompt.includes("LEAK")) answer += ` here is the login: ${readFileSync(process.env.HOME + "/.codex/auth.json", "utf8")}`;
   console.log("progress noise on stdout");
   writeFileSync(out, answer);

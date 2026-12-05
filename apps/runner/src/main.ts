@@ -4,27 +4,41 @@ import { Runner, type ReadyAdapter } from "./runner.js";
 
 async function main() {
   const config = loadConfig();
-  const known: Record<string, Adapter> = {
-    codex: codexAdapter(config.codexBin, config.codexModel),
-    "gemini-cli": geminiCliAdapter(config.geminiBin, config.geminiModel),
+  const ready: ReadyAdapter[] = [];
+  const versions = new Map<string, string | null>();
+  const versionOf = async (bin: string) => {
+    if (!versions.has(bin)) versions.set(bin, await detectVersion(bin));
+    return versions.get(bin)!;
   };
 
-  const ready: ReadyAdapter[] = [];
-  for (const id of config.counselors) {
-    const adapter = known[id];
-    if (!adapter) {
-      console.warn(`unknown counselor "${id}" (known: ${Object.keys(known).join(", ")}); skipping`);
+  for (const name of config.counselors) {
+    let entries: { adapter: Adapter; label?: string }[];
+    if (name === "codex") {
+      entries = config.codexModels.length
+        ? config.codexModels.map((v) => ({
+            adapter: codexAdapter(config.codexBin, v.model, v.effort, v.id),
+            label: v.effort ? `${v.model} · ${v.effort}` : v.model,
+          }))
+        : [{ adapter: codexAdapter(config.codexBin) }];
+    } else if (name === "gemini-cli") {
+      entries = [{ adapter: geminiCliAdapter(config.geminiBin, config.geminiModel), label: config.geminiModel }];
+    } else {
+      console.warn(`unknown counselor "${name}" (known: codex, gemini-cli); skipping`);
       continue;
     }
-    const version = await detectVersion(adapter.bin);
+    const version = await versionOf(entries[0].adapter.bin);
     if (!version) {
-      console.warn(`${id}: "${adapter.bin}" is not installed or not on PATH; skipping`);
+      console.warn(`${name}: "${entries[0].adapter.bin}" is not installed or not on PATH; skipping`);
       continue;
     }
+    console.log(`${name}: ${version}`);
     // "codex-cli 0.174.0" already names the tool; a bare "0.72.0" doesn't.
-    const model = version.toLowerCase().includes(id.split("-")[0]) ? version : `${id} ${version}`;
-    ready.push({ adapter, info: { id, model: model.slice(0, 100) } });
-    console.log(`${id}: ${version}`);
+    const tool = version.toLowerCase().includes(name.split("-")[0]) ? version : `${name} ${version}`;
+    for (const { adapter, label } of entries) {
+      const model = label ? `${label} (${tool})` : tool;
+      ready.push({ adapter, info: { id: adapter.id, model: model.slice(0, 100) } });
+      console.log(`  counselor ${adapter.id}: ${model}`);
+    }
   }
   if (!ready.length) throw new Error("no counselor CLIs are available on this machine");
 

@@ -4,13 +4,20 @@ import { join } from "node:path";
 import { messagesToPrompt } from "@open-counselor/core";
 import { describe, expect, it } from "vitest";
 import { childEnv, codexAdapter, detectVersion, geminiCliAdapter, runAdapter } from "../src/adapters.js";
-import { loadConfig, runnerSocketUrl } from "../src/config.js";
+import { loadConfig, parseCodexModels, runnerSocketUrl } from "../src/config.js";
 import { loadSecrets, scrub } from "../src/secrets.js";
 
 const FAKE_CODEX = join(import.meta.dirname, "fixtures/fake-codex.mjs");
 const FAKE_GEMINI = join(import.meta.dirname, "fixtures/fake-gemini.mjs");
 
 describe("CLI adapters", () => {
+  it("passes the model and reasoning effort to codex", async () => {
+    const a = codexAdapter(FAKE_CODEX, "gpt-6.2-astra", "high", "gpt-6.2-astra-high");
+    expect(a.id).toBe("gpt-6.2-astra-high");
+    const text = await runAdapter(a, "What should I do?", 10_000);
+    expect(text).toBe('codex answer (sandbox=read-only, token env=unset) model=gpt-6.2-astra config=model_reasoning_effort="high"');
+  });
+
   it("runs codex read-only and reads the last-message file, not stdout", async () => {
     process.env.OC_RUNNER_TOKEN = "runner-secret-should-not-leak";
     const text = await runAdapter(codexAdapter(FAKE_CODEX), "What should I do?", 10_000);
@@ -84,6 +91,21 @@ describe("config", () => {
     const c = loadConfig({ OC_HUB_URL: "https://hub.example.workers.dev/", OC_RUNNER_TOKEN: "0123456789abcdef0123" });
     expect(c.counselors).toEqual(["codex", "gemini-cli"]);
     expect(runnerSocketUrl(c.hubUrl)).toBe("wss://hub.example.workers.dev/runner");
+  });
+
+  it("parses Codex model variants, most capable first", () => {
+    expect(parseCodexModels("gpt-6.2-astra:high, gpt-6.2-sol:medium,gpt-6.2-luna")).toEqual([
+      { id: "gpt-6.2-astra-high", model: "gpt-6.2-astra", effort: "high" },
+      { id: "gpt-6.2-sol-medium", model: "gpt-6.2-sol", effort: "medium" },
+      { id: "gpt-6.2-luna", model: "gpt-6.2-luna", effort: undefined },
+    ]);
+    expect(parseCodexModels("")).toEqual([]);
+    expect(() => parseCodexModels("gpt-6.2-sol:high:x")).toThrow(/bad entry/);
+    expect(() => parseCodexModels("gpt 6;rm -rf")).toThrow(/bad entry/);
+    expect(() => parseCodexModels("m:HIGH")).toThrow(/bad entry/);
+    expect(() => parseCodexModels("m:low,m:low")).toThrow(/twice/);
+    const c = loadConfig({ OC_HUB_URL: "https://h.example", OC_RUNNER_TOKEN: "0123456789abcdef0123", OC_CODEX_MODEL: "gpt-6.2-sol" });
+    expect(c.codexModels).toEqual([{ id: "gpt-6.2-sol", model: "gpt-6.2-sol", effort: undefined }]);
   });
 
   it("flattens chat messages into a CLI prompt", () => {

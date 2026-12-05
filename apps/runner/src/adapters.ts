@@ -27,9 +27,9 @@ export interface Adapter {
 
 const PROMPT_TAIL = "Answer the case above as a counselor, following the instructions. Do not run tools.";
 
-export function codexAdapter(bin = "codex", model?: string): Adapter {
+export function codexAdapter(bin = "codex", model?: string, effort?: string, id = "codex"): Adapter {
   return {
-    id: "codex",
+    id,
     bin,
     args: (outFile) => [
       "exec",
@@ -40,6 +40,7 @@ export function codexAdapter(bin = "codex", model?: string): Adapter {
       "--color",
       "never",
       ...(model ? ["--model", model] : []),
+      ...(effort ? ["--config", `model_reasoning_effort="${effort}"`] : []),
       "--output-last-message",
       outFile,
       "-",
