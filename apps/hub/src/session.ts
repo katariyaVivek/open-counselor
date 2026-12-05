@@ -21,6 +21,8 @@ export interface SessionState {
   mode: Mode;
   brief: CaseBrief;
   council: string[];
+  /** Model of each council member when convened (lets runner counselors resolve later). */
+  models?: Record<string, string>;
   phase: Phase;
   /** Counselors whose round-1 turn (opinion or error) is recorded. */
   answered: string[];
@@ -32,6 +34,7 @@ export interface StartInput {
   mode: Mode;
   brief: CaseBrief;
   council: string[];
+  models?: Record<string, string>;
 }
 
 /**
@@ -75,7 +78,7 @@ export class CouncilSession extends DurableObject<HubEnv> {
 
     await Promise.all(
       pending.map(async (id) => {
-        const counselor = findCounselor(this.env, id);
+        const counselor = await findCounselor(this.env, id, state.models?.[id]);
         try {
           if (!counselor) throw new Error(`counselor ${id} is no longer available`);
           await recordCounselor(this.env.DB, counselor);
@@ -135,7 +138,7 @@ export class CouncilSession extends DurableObject<HubEnv> {
     const errors: string[] = [];
     // Fall back to the next counselor if the moderator fails.
     for (const op of opinions) {
-      const counselor = findCounselor(this.env, op.counselorId);
+      const counselor = await findCounselor(this.env, op.counselorId, op.model);
       if (!counselor) continue;
       try {
         const reply = await this.ask(counselor, messages);
@@ -167,7 +170,7 @@ export class CouncilSession extends DurableObject<HubEnv> {
   }
 
   private ask(counselor: Counselor, messages: Parameters<Counselor["respond"]>[0]) {
-    return counselor.respond(messages, AbortSignal.timeout(COUNSELOR_TIMEOUT_MS));
+    return counselor.respond(messages, AbortSignal.timeout(counselor.timeoutMs ?? COUNSELOR_TIMEOUT_MS));
   }
 
   private async finish(state: SessionState, phase: "done" | "failed", detail?: string): Promise<void> {

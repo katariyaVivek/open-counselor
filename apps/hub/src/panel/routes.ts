@@ -217,7 +217,7 @@ async function sessionPage(env: HubEnv, sessionId: string): Promise<Response> {
 
 async function counselorsPage(env: HubEnv): Promise<Response> {
   const stats = await counselorStats(env.DB);
-  const available = availableCounselors(env);
+  const available = await availableCounselors(env);
   const availableIds = new Set(available.map((c) => c.id));
   const neverUsed = available.filter((c) => !stats.some((s) => s.counselorId === c.id));
 

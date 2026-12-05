@@ -3,7 +3,10 @@ import { authenticate } from "./auth.js";
 import type { HubEnv } from "./env.js";
 import { createServer } from "./mcp.js";
 import { handlePanel } from "./panel/routes.js";
+// The built runner, served for one-command installs on a runner machine.
+import runnerScript from "../../runner/release/open-counselor-runner.mjs.txt";
 
+export { RunnerHub } from "./runners.js";
 export { CouncilSession } from "./session.js";
 
 const mcpHandler = createMcpHandler(createServer, { route: "/mcp" });
@@ -14,6 +17,18 @@ export default {
 
     if (url.pathname === "/health") {
       return Response.json({ ok: true, service: "open-counselor-hub" });
+    }
+
+    if (url.pathname === "/runner.mjs" && request.method === "GET") {
+      return new Response(runnerScript, {
+        headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" },
+      });
+    }
+
+    if (url.pathname === "/runner") {
+      // Runners authenticate inside the socket (first message), since WebSocket
+      // clients can't always set headers.
+      return env.RUNNERS.get(env.RUNNERS.idFromName("default")).fetch(request);
     }
 
     if (url.pathname === "/") return Response.redirect(`${url.origin}/panel`, 302);

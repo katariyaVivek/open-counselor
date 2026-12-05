@@ -1,0 +1,390 @@
+// src/adapters.ts
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+var PROMPT_TAIL = "Answer the case above as a counselor, following the instructions. Do not run tools.";
+function codexAdapter(bin = "codex", model) {
+  return {
+    id: "codex",
+    bin,
+    args: (outFile) => [
+      "exec",
+      "--skip-git-repo-check",
+      "--sandbox",
+      "read-only",
+      "--ephemeral",
+      "--color",
+      "never",
+      ...model ? ["--model", model] : [],
+      "--output-last-message",
+      outFile,
+      "-"
+    ],
+    parse: (stdout, outFileText) => (outFileText?.trim() ? outFileText : stdout).trim()
+  };
+}
+function geminiCliAdapter(bin = "gemini", model) {
+  return {
+    id: "gemini-cli",
+    bin,
+    args: () => [
+      "--approval-mode",
+      "plan",
+      "--skip-trust",
+      "--output-format",
+      "json",
+      ...model ? ["--model", model] : [],
+      "--prompt",
+      PROMPT_TAIL
+    ],
+    parse: (stdout) => {
+      const start = stdout.indexOf("{");
+      if (start >= 0) {
+        try {
+          const json = JSON.parse(stdout.slice(start));
+          if (json.error?.message) throw new Error(json.error.message);
+          if (typeof json.response === "string") return json.response.trim();
+        } catch (err) {
+          if (err instanceof Error && !(err instanceof SyntaxError)) throw err;
+        }
+      }
+      return stdout.trim();
+    }
+  };
+}
+var MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+function exec(bin, args, opts) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const cap = (buf, chunk) => buf.length < MAX_OUTPUT_BYTES ? buf + chunk.toString("utf8") : buf;
+    child.stdout.on("data", (c) => stdout = cap(stdout, c));
+    child.stderr.on("data", (c) => stderr = cap(stderr, c));
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 5e3).unref();
+    }, opts.timeoutMs);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr, timedOut });
+    });
+    child.stdin.on("error", () => {
+    });
+    child.stdin.end(opts.input);
+  });
+}
+function childEnv(parent = process.env) {
+  const env = {};
+  for (const [k, v] of Object.entries(parent)) if (!k.startsWith("OC_")) env[k] = v;
+  env.NO_COLOR = "1";
+  env.TERM = "dumb";
+  return env;
+}
+async function runAdapter(adapter, prompt, timeoutMs) {
+  const dir = await mkdtemp(join(tmpdir(), `oc-${adapter.id}-`));
+  const outFile = join(dir, ".answer.txt");
+  try {
+    const res = await exec(adapter.bin, adapter.args(outFile), { input: prompt, cwd: dir, timeoutMs, env: childEnv() });
+    if (res.timedOut) throw new Error(`${adapter.id} timed out after ${Math.round(timeoutMs / 1e3)}s`);
+    if (res.code !== 0) {
+      const tail = (res.stderr || res.stdout).trim().split("\n").slice(-6).join("\n").slice(-800);
+      throw new Error(`${adapter.id} exited with code ${res.code}${tail ? `: ${tail}` : ""}`);
+    }
+    const outText = await readFile(outFile, "utf8").catch(() => null);
+    const text = adapter.parse(res.stdout, outText);
+    if (!text) throw new Error(`${adapter.id} produced no answer`);
+    return text;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+async function detectVersion(bin) {
+  try {
+    const res = await exec(bin, ["--version"], { input: "", cwd: tmpdir(), timeoutMs: 2e4, env: childEnv() });
+    if (res.code !== 0) return null;
+    return (res.stdout || res.stderr).trim().split("\n")[0].slice(0, 80) || "unknown";
+  } catch {
+    return null;
+  }
+}
+
+// src/config.ts
+function loadConfig(env = process.env) {
+  const hubUrl = (env.OC_HUB_URL ?? "").replace(/\/+$/, "");
+  const token = env.OC_RUNNER_TOKEN ?? "";
+  if (!/^https?:\/\//.test(hubUrl)) throw new Error("OC_HUB_URL must be the hub's https:// URL");
+  if (token.length < 16) throw new Error("OC_RUNNER_TOKEN is missing or too short");
+  return {
+    hubUrl,
+    token,
+    counselors: (env.OC_COUNSELORS ?? "codex,gemini-cli").split(",").map((s) => s.trim()).filter(Boolean),
+    maxConcurrency: Math.max(1, Number(env.OC_MAX_CONCURRENCY ?? 2) || 2),
+    codexBin: env.OC_CODEX_BIN ?? "codex",
+    codexModel: env.OC_CODEX_MODEL || void 0,
+    geminiBin: env.OC_GEMINI_BIN ?? "gemini",
+    geminiModel: env.OC_GEMINI_MODEL || void 0
+  };
+}
+function runnerSocketUrl(hubUrl) {
+  return `${hubUrl.replace(/^http/, "ws")}/runner`;
+}
+
+// ../../packages/core/src/runner-protocol.ts
+var RUNNER_PROTOCOL_VERSION = 1;
+function messagesToPrompt(messages) {
+  return messages.map((m) => m.role === "system" ? `<instructions>
+${m.content}
+</instructions>` : m.role === "assistant" ? `<previous_answer>
+${m.content}
+</previous_answer>` : m.content).join("\n\n");
+}
+
+// src/secrets.ts
+import { readFile as readFile2 } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join as join2 } from "node:path";
+var DEFAULT_CREDENTIAL_FILES = [
+  ".codex/auth.json",
+  ".gemini/oauth_creds.json",
+  ".gemini/google_accounts.json",
+  ".config/gemini/oauth_creds.json",
+  ".claude/.credentials.json"
+];
+var MIN_SECRET_LENGTH = 12;
+function collectStrings(value, out) {
+  if (typeof value === "string") {
+    if (value.length >= MIN_SECRET_LENGTH && !/^\s|\s$/.test(value)) out.add(value);
+  } else if (Array.isArray(value)) {
+    for (const v of value) collectStrings(v, out);
+  } else if (value && typeof value === "object") {
+    for (const v of Object.values(value)) collectStrings(v, out);
+  }
+}
+async function loadSecrets(extra = [], files = DEFAULT_CREDENTIAL_FILES, home = homedir()) {
+  const found = new Set(extra.filter((s) => s && s.length >= MIN_SECRET_LENGTH));
+  for (const rel of files) {
+    try {
+      const text = await readFile2(join2(home, rel), "utf8");
+      try {
+        collectStrings(JSON.parse(text), found);
+      } catch {
+        for (const line of text.split("\n")) if (line.trim().length >= MIN_SECRET_LENGTH) found.add(line.trim());
+      }
+    } catch {
+    }
+  }
+  return [...found].sort((a, b) => b.length - a.length);
+}
+function scrub(text, secrets) {
+  let out = text;
+  for (const s of secrets) if (out.includes(s)) out = out.split(s).join("[REDACTED:runner-credential]");
+  return out;
+}
+
+// src/runner.ts
+var RUNNER_VERSION = "0.1.0";
+var PING_MS = 25e3;
+var MAX_BACKOFF_MS = 6e4;
+var CONNECT_TIMEOUT_MS = 15e3;
+var SILENCE_TIMEOUT_MS = 7e4;
+var WATCHDOG_MS = 5e3;
+var Runner = class {
+  constructor(opts) {
+    this.opts = opts;
+  }
+  opts;
+  ws = null;
+  stopped = false;
+  backoff = 1e3;
+  active = 0;
+  queue = [];
+  pingTimer = null;
+  watchdog = null;
+  /** Bumped on every connection attempt; events from older sockets are ignored. */
+  generation = 0;
+  welcomed = false;
+  attemptStarted = 0;
+  lastHeard = 0;
+  reconnectAt = null;
+  log(msg) {
+    (this.opts.log ?? ((m) => console.log(`${(/* @__PURE__ */ new Date()).toISOString()} ${m}`)))(msg);
+  }
+  start() {
+    this.stopped = false;
+    this.watchdog = setInterval(() => this.check(), WATCHDOG_MS);
+    this.connect();
+  }
+  stop() {
+    this.stopped = true;
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    if (this.watchdog) clearInterval(this.watchdog);
+    this.ws?.close(1e3, "runner stopping");
+  }
+  check() {
+    if (this.stopped) return;
+    const now = Date.now();
+    if (this.ws && !this.welcomed && now - this.attemptStarted > CONNECT_TIMEOUT_MS) {
+      this.drop("connection attempt timed out");
+    } else if (this.ws && this.welcomed && now - this.lastHeard > SILENCE_TIMEOUT_MS) {
+      this.drop("hub went silent");
+    } else if (!this.ws && this.reconnectAt !== null && now >= this.reconnectAt) {
+      this.connect();
+    }
+  }
+  /** Abandons the current socket and schedules a reconnect with backoff. */
+  drop(reason, delay = this.backoff) {
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    const ws = this.ws;
+    this.ws = null;
+    this.generation++;
+    this.welcomed = false;
+    try {
+      ws?.close(4e3, reason.slice(0, 100));
+    } catch {
+    }
+    this.log(`${reason}; retrying in ${Math.round(delay / 1e3)}s`);
+    this.reconnectAt = Date.now() + delay;
+    this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF_MS);
+  }
+  connect() {
+    if (this.stopped) return;
+    this.reconnectAt = null;
+    const gen = ++this.generation;
+    this.welcomed = false;
+    this.attemptStarted = Date.now();
+    this.log(`connecting to ${this.opts.socketUrl}`);
+    let ws;
+    try {
+      ws = new WebSocket(this.opts.socketUrl);
+    } catch (err) {
+      this.ws = null;
+      this.drop(`could not open socket: ${err instanceof Error ? err.message : err}`);
+      return;
+    }
+    this.ws = ws;
+    const current = () => gen === this.generation;
+    ws.addEventListener("open", () => {
+      if (!current()) return;
+      const hello = {
+        type: "hello",
+        protocol: RUNNER_PROTOCOL_VERSION,
+        token: this.opts.token,
+        version: RUNNER_VERSION,
+        counselors: this.opts.adapters.map((a) => a.info)
+      };
+      ws.send(JSON.stringify(hello));
+      this.pingTimer = setInterval(() => this.send({ type: "ping" }), PING_MS);
+    });
+    ws.addEventListener("message", (event) => {
+      if (!current()) return;
+      this.lastHeard = Date.now();
+      let msg;
+      try {
+        msg = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      if (msg.type === "welcome") {
+        this.welcomed = true;
+        this.backoff = 1e3;
+        this.log(`connected as "${msg.runner}", serving: ${msg.accepted.join(", ") || "nothing"}`);
+      } else if (msg.type === "turn") {
+        this.queue.push(msg);
+        this.drain();
+      }
+    });
+    ws.addEventListener("close", (event) => {
+      if (!current()) return;
+      if (event.code === 4001 || event.code === 4002) {
+        this.backoff = MAX_BACKOFF_MS;
+        this.drop(`hub refused this runner: ${event.code} ${event.reason}`);
+      } else {
+        this.drop(`disconnected (${event.code}${event.reason ? ` ${event.reason}` : ""})`);
+      }
+    });
+    ws.addEventListener("error", () => {
+      if (!current()) return;
+    });
+  }
+  send(msg) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+  }
+  drain() {
+    while (this.active < this.opts.maxConcurrency && this.queue.length) {
+      const turn = this.queue.shift();
+      this.active++;
+      void this.handle(turn).finally(() => {
+        this.active--;
+        this.drain();
+      });
+    }
+  }
+  async handle(turn) {
+    const ready = this.opts.adapters.find((a) => a.info.id === turn.counselorId);
+    const started = Date.now();
+    const secrets = await loadSecrets([this.opts.token]);
+    try {
+      if (!ready) throw new Error(`this runner does not serve ${turn.counselorId}`);
+      this.log(`turn ${turn.turnId.slice(0, 8)} -> ${turn.counselorId}`);
+      const run = this.opts.run ?? runAdapter;
+      const text = await run(ready.adapter, messagesToPrompt(turn.messages), turn.timeoutMs);
+      this.send({ type: "result", turnId: turn.turnId, ok: true, reply: { text: scrub(text, secrets), model: ready.info.model } });
+      this.log(`turn ${turn.turnId.slice(0, 8)} answered in ${Math.round((Date.now() - started) / 1e3)}s`);
+    } catch (err) {
+      const error = scrub(err instanceof Error ? err.message : String(err), secrets);
+      this.send({ type: "result", turnId: turn.turnId, ok: false, error });
+      this.log(`turn ${turn.turnId.slice(0, 8)} failed: ${error.split("\n")[0]}`);
+    }
+  }
+};
+
+// src/main.ts
+async function main() {
+  const config = loadConfig();
+  const known = {
+    codex: codexAdapter(config.codexBin, config.codexModel),
+    "gemini-cli": geminiCliAdapter(config.geminiBin, config.geminiModel)
+  };
+  const ready = [];
+  for (const id of config.counselors) {
+    const adapter = known[id];
+    if (!adapter) {
+      console.warn(`unknown counselor "${id}" (known: ${Object.keys(known).join(", ")}); skipping`);
+      continue;
+    }
+    const version = await detectVersion(adapter.bin);
+    if (!version) {
+      console.warn(`${id}: "${adapter.bin}" is not installed or not on PATH; skipping`);
+      continue;
+    }
+    const model = version.toLowerCase().includes(id.split("-")[0]) ? version : `${id} ${version}`;
+    ready.push({ adapter, info: { id, model: model.slice(0, 100) } });
+    console.log(`${id}: ${version}`);
+  }
+  if (!ready.length) throw new Error("no counselor CLIs are available on this machine");
+  const runner = new Runner({
+    socketUrl: runnerSocketUrl(config.hubUrl),
+    token: config.token,
+    adapters: ready,
+    maxConcurrency: config.maxConcurrency
+  });
+  for (const sig of ["SIGINT", "SIGTERM"]) {
+    process.on(sig, () => {
+      runner.stop();
+      setTimeout(() => process.exit(0), 500).unref();
+    });
+  }
+  runner.start();
+}
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : err);
+  process.exit(1);
+});

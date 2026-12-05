@@ -232,13 +232,16 @@ Counselor-side:
 
 - **M1 hub: deployed on Cloudflare (free plan) and verified with live councils.** See [`apps/hub`](apps/hub/README.md).
 - **M2 control panel: built** at `/panel` on the hub.
-- Next: runners for subscriptions (M3).
+- **M3 runner: built and deployed hub-side.** Install it on a free Oracle server with
+  [`docs/runner-oracle.md`](docs/runner-oracle.md) to put ChatGPT and Gemini on councils.
+- Next: M4 (Claude runner after a terms check, follow-ups, decisions, search).
   Full plan in [`docs/PLAN-v0.md`](docs/PLAN-v0.md).
 
 ## Repository
 
 ```
-apps/hub/        Cloudflare Worker: remote MCP server, council sessions, ledger
+apps/hub/        Cloudflare Worker: remote MCP server, council sessions, ledger, control panel
+apps/runner/     Runner: drives subscription CLIs (codex, gemini) as counselors
 packages/core/   Shared types, mode prompts, secret redaction
 docs/            Plans
 ```

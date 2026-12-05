@@ -36,6 +36,8 @@ export interface Counselor {
   /** Where it runs and what pays for it, e.g. "workers-ai", "gemini-api". */
   adapter: string;
   model: string;
+  /** How long a single answer may take; slow tools (CLIs) need longer. */
+  timeoutMs?: number;
   respond(messages: ChatMessage[], signal: AbortSignal): Promise<CounselorReply>;
 }
 

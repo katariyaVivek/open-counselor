@@ -37,6 +37,13 @@ describe("hub http", () => {
     expect(await res.json()).toMatchObject({ ok: true });
   });
 
+  it("serves the runner script for installs", async () => {
+    const res = await hub.fetch(new Request("http://hub.test/runner.mjs"));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("javascript");
+    expect(await res.text()).toContain("OC_RUNNER_TOKEN");
+  });
+
   it("rejects /mcp without a valid token", async () => {
     const none = await hub.fetch(new Request("http://hub.test/mcp", { method: "POST", body: "{}" }));
     expect(none.status).toBe(401);

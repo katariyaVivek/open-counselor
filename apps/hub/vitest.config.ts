@@ -1,7 +1,7 @@
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
-import { TEST_PANEL_TOKEN, TEST_TOKEN } from "./test/constants.js";
+import { TEST_PANEL_TOKEN, TEST_RUNNER_TOKEN, TEST_TOKEN } from "./test/constants.js";
 
 export default defineConfig(async () => {
   const migrations = await readD1Migrations("./migrations");
@@ -15,6 +15,8 @@ export default defineConfig(async () => {
             ENABLE_MOCK_COUNSELORS: "true",
             SEEKER_TOKENS: JSON.stringify({ [TEST_TOKEN]: "test-agent" }),
             PANEL_TOKEN: TEST_PANEL_TOKEN,
+            RUNNER_TOKENS: JSON.stringify({ [TEST_RUNNER_TOKEN]: "test-runner" }),
+            RUNNER_WAIT_MS: "500",
           },
         },
       }),

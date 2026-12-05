@@ -34,7 +34,7 @@ export function createServer(): McpServer {
       inputSchema: z.object({}),
     },
     async () => {
-      const list = availableCounselors(env).map((c) => ({ id: c.id, adapter: c.adapter, model: c.model }));
+      const list = (await availableCounselors(env)).map((c) => ({ id: c.id, adapter: c.adapter, model: c.model }));
       return {
         content: [text(list.length ? list.map((c) => `- ${c.id} (${c.adapter}, ${c.model})`).join("\n") : "No counselors available.")],
         structuredContent: { counselors: list },
@@ -51,7 +51,8 @@ export function createServer(): McpServer {
         "Modes: advise (what would you do?), critique (honest review of a plan/design/code), " +
         "hammer (try to break the plan; find failure modes). Everything is recorded. " +
         "Do not include secrets; obvious credentials are redacted automatically. " +
-        "Returns within wait_seconds; if the council is still working, call get_session later.",
+        "Returns within wait_seconds; if the council is still working, call get_session later. " +
+        "Counselors backed by subscription CLIs (adapter 'runner') can take a few minutes.",
       inputSchema: z.object({
         title: z.string().min(3).max(200).describe("One line: what this case is about."),
         problem: z.string().min(10).max(20_000).describe("The problem or decision in front of you."),
@@ -69,7 +70,7 @@ export function createServer(): McpServer {
       }),
     },
     async (input) => {
-      const choice = chooseCouncil(env, input.counselors);
+      const choice = await chooseCouncil(env, input.counselors);
       if (!choice.ok) return { content: [text(choice.error)], isError: true };
 
       const findings: string[] = [];
@@ -93,7 +94,8 @@ export function createServer(): McpServer {
       const council = choice.council.map((c) => c.id);
       await recordCase(env.DB, { id: caseId, seeker: seekerName(), mode: input.mode, brief, redactions: findings });
       await recordSession(env.DB, { id: sessionId, caseId, council });
-      await env.SESSIONS.get(env.SESSIONS.idFromName(sessionId)).start({ sessionId, mode: input.mode, brief, council });
+      const models = Object.fromEntries(choice.council.map((c) => [c.id, c.model]));
+      await env.SESSIONS.get(env.SESSIONS.idFromName(sessionId)).start({ sessionId, mode: input.mode, brief, council, models });
 
       const result = await waitAndReport(sessionId, input.wait_seconds);
       if (findings.length) {

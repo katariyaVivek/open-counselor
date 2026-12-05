@@ -1,0 +1,21 @@
+{
+  "name": "@open-counselor/runner",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "scripts": {
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/open-counselor-runner.mjs && cp dist/open-counselor-runner.mjs release/open-counselor-runner.mjs.txt",
+    "start": "node dist/open-counselor-runner.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@open-counselor/core": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.28.0",
+    "typescript": "^5.9.0",
+    "vitest": "^4.1.0"
+  }
+}
