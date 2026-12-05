@@ -22,7 +22,9 @@ Time: about 20 minutes. Cost: $0 on Oracle's Always Free tier.
 4. **Shape**: *Ampere* `VM.Standard.A1.Flex` with 1 OCPU and 6 GB memory
    (Always Free). If it says "out of capacity", try another availability
    domain or try again later, or pick the AMD `VM.Standard.E2.1.Micro` (also
-   Always Free, but only 1 GB of memory: set `OC_MAX_CONCURRENCY=1` in step 5).
+   Always Free and usually available, but only 1 GB of memory: add swap in
+   step 3 and set `OC_MAX_CONCURRENCY=1` in step 5). When you switch to the AMD
+   shape, also switch the image to the regular (x86) Ubuntu 24.04, not aarch64.
 5. **SSH keys**: choose **Generate a key pair** and **save the private key**
    (or paste a public key you already have).
 6. Leave networking as is (a public IP, only SSH allowed in). **Create**.
@@ -40,6 +42,17 @@ ssh -i ~/ssh-key-*.key ubuntu@<public-ip>
 ```
 
 ## 3. Install Node.js and the CLIs
+
+On the 1 GB `E2.1.Micro` shape, add swap first so the CLIs don't run out of
+memory (skip this on the Ampere shape):
+
+```sh
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
+
+Then:
 
 ```sh
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
@@ -107,6 +120,8 @@ OC_HUB_URL=https://open-counselor-hub.vivek-bce.workers.dev
 OC_RUNNER_TOKEN=<your runner token>
 # Which counselors to offer (default: codex,gemini-cli)
 # OC_COUNSELORS=codex,gemini-cli
+# On the 1 GB E2.1.Micro shape, answer one turn at a time:
+# OC_MAX_CONCURRENCY=1
 EOF
 sudo chmod 600 /etc/open-counselor/runner.env
 ```
