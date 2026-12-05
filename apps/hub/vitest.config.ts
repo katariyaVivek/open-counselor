@@ -1,0 +1,23 @@
+import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
+import { defineConfig } from "vitest/config";
+
+import { TEST_TOKEN } from "./test/constants.js";
+
+export default defineConfig(async () => {
+  const migrations = await readD1Migrations("./migrations");
+  return {
+    plugins: [
+      cloudflareTest({
+        wrangler: { configPath: "./wrangler.jsonc", environment: "test" },
+        miniflare: {
+          bindings: {
+            TEST_MIGRATIONS: migrations,
+            ENABLE_MOCK_COUNSELORS: "true",
+            SEEKER_TOKENS: JSON.stringify({ [TEST_TOKEN]: "test-agent" }),
+          },
+        },
+      }),
+    ],
+    test: { setupFiles: ["./test/apply-migrations.ts"] },
+  };
+});

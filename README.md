@@ -230,4 +230,14 @@ Counselor-side:
 
 ## Status
 
-Concept stage. This README is the founding definition. Nothing is built yet.
+- **M1 hub: built, tested locally, not yet deployed.** See [`apps/hub`](apps/hub/README.md).
+- Next: deploy to Cloudflare, then the control panel (M2) and runners (M3).
+  Full plan in [`docs/PLAN-v0.md`](docs/PLAN-v0.md).
+
+## Repository
+
+```
+apps/hub/        Cloudflare Worker: remote MCP server, council sessions, ledger
+packages/core/   Shared types, mode prompts, secret redaction
+docs/            Plans
+```

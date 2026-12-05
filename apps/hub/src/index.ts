@@ -1,0 +1,38 @@
+import { createMcpHandler } from "agents/mcp/server";
+import { authenticate } from "./auth.js";
+import type { HubEnv } from "./env.js";
+import { createServer } from "./mcp.js";
+
+export { CouncilSession } from "./session.js";
+
+const mcpHandler = createMcpHandler(createServer, { route: "/mcp" });
+
+export default {
+  async fetch(request: Request, env: HubEnv, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/health") {
+      return Response.json({ ok: true, service: "open-counselor-hub" });
+    }
+
+    if (url.pathname === "/mcp") {
+      // Let CORS preflight through to the MCP handler; everything else needs a token.
+      if (request.method !== "OPTIONS") {
+        const auth = await authenticate(request, env.SEEKER_TOKENS);
+        if (!auth.ok) {
+          return Response.json({ error: auth.message }, { status: auth.status, headers: { "www-authenticate": "Bearer" } });
+        }
+        // The MCP handler exposes ctx.props to tools via getMcpAuthContext().
+        const authedCtx = {
+          waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p),
+          passThroughOnException: () => ctx.passThroughOnException(),
+          props: { seeker: auth.seeker },
+        } as unknown as ExecutionContext;
+        return mcpHandler(request, env, authedCtx);
+      }
+      return mcpHandler(request, env, ctx);
+    }
+
+    return new Response("Not found", { status: 404 });
+  },
+} satisfies ExportedHandler<HubEnv>;

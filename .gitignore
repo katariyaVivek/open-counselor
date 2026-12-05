@@ -1,0 +1,7 @@
+node_modules/
+.wrangler/
+dist/
+.dev.vars*
+!.dev.vars.example
+*.log
+apps/hub/worker-configuration.d.ts

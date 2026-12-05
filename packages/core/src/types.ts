@@ -1,0 +1,56 @@
+/** Kinds of help a seeker can ask a council for. v0 ships three. */
+export const MODES = ["advise", "critique", "hammer"] as const;
+export type Mode = (typeof MODES)[number];
+
+/** Everything a council needs to know about the seeker's problem. */
+export interface CaseBrief {
+  /** One line: what this case is about. */
+  title: string;
+  /** The problem or decision in front of the seeker. */
+  problem: string;
+  /** Relevant background: code excerpts, architecture, requirements. */
+  context?: string;
+  /** What the seeker already tried, and what happened. */
+  attempts?: string;
+  /** Hard limits: deadlines, stack, things that cannot change. */
+  constraints?: string;
+  /** The specific question the seeker wants answered. */
+  question: string;
+}
+
+export interface ChatMessage {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
+export interface CounselorReply {
+  text: string;
+  model: string;
+  usage?: { inputTokens?: number; outputTokens?: number };
+}
+
+/** A counselor that can answer a council turn. */
+export interface Counselor {
+  /** Stable id used in records and in `convene({ counselors })`. */
+  id: string;
+  /** Where it runs and what pays for it, e.g. "workers-ai", "gemini-api". */
+  adapter: string;
+  model: string;
+  respond(messages: ChatMessage[], signal: AbortSignal): Promise<CounselorReply>;
+}
+
+export type TurnKind = "opinion" | "synthesis" | "error";
+
+export interface TurnRecord {
+  id: string;
+  sessionId: string;
+  round: number;
+  counselorId: string;
+  kind: TurnKind;
+  content: string;
+  model: string | null;
+  usage: CounselorReply["usage"] | null;
+  createdAt: string;
+}
+
+export type SessionStatus = "running" | "done" | "failed";

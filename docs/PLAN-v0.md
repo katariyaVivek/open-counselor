@@ -176,7 +176,7 @@ against the local Workers runtime).
 
 | | Deliverable | Done when |
 |---|---|---|
-| **M1** | Hub skeleton: MCP `convene` / `get_session`, Session DO, D1 ledger, `workers-ai` + `gemini-api` counselors, `advise` mode | A cloud agent session calls `convene` and gets a 2-counselor answer with synthesis; rows are in D1 |
+| **M1** ✅ built (not yet deployed) | Hub skeleton: MCP `convene` / `get_session`, Session DO, D1 ledger, `workers-ai` + `gemini-api` counselors, `advise`, `critique`, `hammer` modes | A cloud agent session calls `convene` and gets a 2-counselor answer with synthesis; rows are in D1 |
 | **M2** | Control panel (read-only): session list, transcripts, costs; Cloudflare Access | Owner reads a full transcript from a phone |
 | **M3** | Runner with `codex-cli` and `gemini-cli`; runner tokens; offline handling | A council includes a subscription-backed model running on a free VM |
 | **M4** | `claude-cli` adapter (after terms check), `critique` + `hammer` modes, `ask`, `close`, `search_records` | Full v0 tool set works end to end |

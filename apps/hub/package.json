@@ -1,0 +1,27 @@
+{
+  "name": "@open-counselor/hub",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "typecheck": "npm run cf-typegen >/dev/null && tsc --noEmit",
+    "cf-typegen": "wrangler types --strict-vars=false",
+    "dev:local": "wrangler dev --env test"
+  },
+  "dependencies": {
+    "@open-counselor/core": "*",
+    "agents": "^0.35.0",
+    "zod": "^4.6.7",
+    "@modelcontextprotocol/server": "2.4.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0",
+    "typescript": "^5.9.0",
+    "vitest": "^4.1.0",
+    "@cloudflare/workers-types": "^4.20251201.0",
+    "@cloudflare/vitest-plugin": "^1.10.3",
+    "@modelcontextprotocol/client": "2.4.0"
+  }
+}
