@@ -19,7 +19,7 @@ remote MCP to convene a council of AI models. Runs on Cloudflare's free plan.
 | `get_session` | Status, opinions, and synthesis of a session; can wait too |
 
 A session: each counselor answers the case **independently and in parallel**,
-then the first counselor that answered writes a **synthesis** (consensus,
+then the first counselor in council order that answered writes a **synthesis** (consensus,
 disagreements, unique insights, bottom line). If a counselor fails, the failure
 is recorded and the council continues without it.
 
@@ -56,13 +56,13 @@ npx wrangler d1 migrations apply DB --remote
 
 # 2. Create a seeker token (one per agent if you like) and store it as a secret
 openssl rand -hex 32
-npx wrangler secret put SEEKER_TOKENS   # paste: {"<token>":"claude-code"}
+npx wrangler secret put SEEKER_TOKENS --env=""   # paste: {"<token>":"claude-code"}
 
 # 3. Optional: add a Gemini counselor with a free Google AI Studio key
-npx wrangler secret put GEMINI_API_KEY
+npx wrangler secret put GEMINI_API_KEY --env=""
 
 # 4. Deploy
-npx wrangler deploy
+npm run deploy
 ```
 
 The hub is then at `https://open-counselor-hub.<your-subdomain>.workers.dev`.

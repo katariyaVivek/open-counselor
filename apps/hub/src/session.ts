@@ -111,9 +111,12 @@ export class CouncilSession extends DurableObject<HubEnv> {
   }
 
   private async runSynthesis(state: SessionState): Promise<void> {
-    const opinions = (await listTurns(this.env.DB, state.sessionId)).filter(
-      (t) => t.round === 1 && t.kind === "opinion",
-    );
+    // Council order is preference order (strongest first), so the moderator is
+    // the first counselor in that order that answered, not the fastest one.
+    const rank = (id: string) => state.council.indexOf(id);
+    const opinions = (await listTurns(this.env.DB, state.sessionId))
+      .filter((t) => t.round === 1 && t.kind === "opinion")
+      .sort((a, b) => rank(a.counselorId) - rank(b.counselorId));
 
     if (opinions.length === 0) {
       await this.finish(state, "failed", "no counselor produced an opinion");
@@ -130,7 +133,7 @@ export class CouncilSession extends DurableObject<HubEnv> {
       opinions.map((o) => ({ counselorId: o.counselorId, text: o.content })),
     );
     const errors: string[] = [];
-    // The first counselor that gave an opinion moderates; fall back to the next on failure.
+    // Fall back to the next counselor if the moderator fails.
     for (const op of opinions) {
       const counselor = findCounselor(this.env, op.counselorId);
       if (!counselor) continue;

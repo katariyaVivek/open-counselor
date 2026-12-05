@@ -53,5 +53,7 @@ describe("workers-ai adapter", () => {
     expect(extractWorkersAiText({ choices: [{ message: { content: "b" } }] })).toBe("b");
     expect(extractWorkersAiText({ result: { response: "c" } })).toBe("c");
     expect(extractWorkersAiText(null)).toBe("");
+    // Reasoning models that run out of tokens return null content.
+    expect(extractWorkersAiText({ choices: [{ message: { content: null, reasoning: "..." }, finish_reason: "length" }] })).toBe("");
   });
 });

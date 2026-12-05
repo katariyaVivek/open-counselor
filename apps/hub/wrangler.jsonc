@@ -12,7 +12,7 @@
     {
       "binding": "DB",
       "database_name": "open-counselor",
-      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "database_id": "a9b6236a-ef4f-4eac-82da-06ce2128b6f3",
       "migrations_dir": "migrations"
     }
   ],
@@ -27,8 +27,11 @@
   "ai": { "binding": "AI" },
 
   "vars": {
-    // Comma-separated Workers AI models; each becomes one counselor.
-    "WORKERS_AI_MODELS": "@cf/zai-org/glm-4.7-flash,@cf/qwen/qwen3-30b-a3b-fp8",
+    // Comma-separated Workers AI models; each becomes one counselor. Different
+    // model makers on purpose. The default council takes the first available
+    // counselors (Gemini first when its key is set); the rest can be requested
+    // by id. All of these run on the Workers Free plan (checked 2026-12-05).
+    "WORKERS_AI_MODELS": "@cf/openai/gpt-oss-120b,@cf/qwen/qwen3.8-27b,@cf/meta/llama-4-scout-17b-16e-instruct,@cf/mistralai/mistral-small-3.1-24b-instruct",
     // Used only when the GEMINI_API_KEY secret is set.
     "GEMINI_MODEL": "gemini-flash-latest",
     // Test-only counselors that answer instantly without calling a model.

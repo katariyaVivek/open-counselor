@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "wrangler deploy --env=\"\"",
     "test": "vitest run",
     "typecheck": "npm run cf-typegen >/dev/null && tsc --noEmit",
     "cf-typegen": "wrangler types --strict-vars=false",

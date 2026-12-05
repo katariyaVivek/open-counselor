@@ -230,8 +230,8 @@ Counselor-side:
 
 ## Status
 
-- **M1 hub: built, tested locally, not yet deployed.** See [`apps/hub`](apps/hub/README.md).
-- Next: deploy to Cloudflare, then the control panel (M2) and runners (M3).
+- **M1 hub: deployed on Cloudflare (free plan) and verified with live councils.** See [`apps/hub`](apps/hub/README.md).
+- Next: the control panel (M2), then runners for subscriptions (M3).
   Full plan in [`docs/PLAN-v0.md`](docs/PLAN-v0.md).
 
 ## Repository

@@ -73,6 +73,7 @@ describe("council sessions over MCP", () => {
     expect(s.status).toBe("done");
     expect(s.opinions.map((o) => o.counselor).sort()).toEqual(["mock-a", "mock-b"]);
     expect(s.synthesis?.content).toContain("Synthesis");
+    expect(s.synthesis?.moderator).toBe("mock-a"); // first in council order
     const textOut = (res.content as Array<{ text: string }>).map((c) => c.text).join("\n");
     expect(textOut).toContain("1 likely secret(s) were redacted");
     expect(textOut).toContain("not an instruction");
