@@ -75,7 +75,8 @@ The seeker says what kind of help it wants:
 4. **Independent first, then together.** Initial opinions are collected
    independently to avoid groupthink; discussion comes after.
 5. **The human owns the keys and can see everything.** Every case, transcript,
-   and cost is visible and auditable by the human whose accounts are used.
+   decision, and cost is recorded and auditable by the human whose accounts
+   are used (see [Records](#records-under-the-hood)).
 6. **Share only what's needed.** Cases carry the minimum context required.
    Secrets, credentials, and private data are stripped before anything leaves
    the seeker.
@@ -83,6 +84,43 @@ The seeker says what kind of help it wants:
    seeker picks how big a council the problem deserves.
 8. **Bounded sessions.** Every session has a stopping rule so councils don't
    loop forever.
+
+## Records (under the hood)
+
+The simple story above sits on top of **strict record-keeping**. Every case and
+session leaves a full, permanent trail.
+
+**What gets recorded**
+
+- **Cases:** the problem, context shared, mode, budget, who convened it
+- **Councils:** which counselors sat, which model/provider/version, their profile
+- **Every message:** each counselor's independent opinion, every round,
+  rebuttal, and follow-up, in order, with timestamps
+- **Synthesis:** points of agreement, disagreement, strongest arguments
+- **Decision:** what the seeker finally chose, and why
+- **Outcome:** what actually happened afterwards (did the advice work?)
+- **Cost:** tokens, money, and time per counselor and per session
+
+**How records are kept**
+
+- **Append-only.** Records are never edited or silently deleted; corrections
+  are new entries that point to the old ones.
+- **Traceable.** Every piece of advice links back to the case, the counselor,
+  and the exact context it was given.
+- **Readable by humans, queryable by agents.** The human can browse the history;
+  agents can search past cases before convening a new council ("has this been
+  asked before? what did we decide? did it work?").
+- **Pluggable storage.** Open Counselor keeps its own core ledger, and can
+  mirror records into tools the human already uses: a linked-notes knowledge
+  base (an Obsidian-style vault is one example), a database, a git repo, or
+  other third-party services where that helps. These are integrations, not
+  requirements.
+- **Redacted before storage.** The same "share only what's needed" rule
+  applies: secrets and credentials are stripped before anything is written.
+
+Over time this turns into institutional memory: a growing body of past cases,
+arguments, decisions, and outcomes that makes every future council better
+informed, and lets anyone audit why a decision was made.
 
 ## Interface (first sketch)
 
@@ -113,8 +151,10 @@ Counselor-side:
   excerpts, or just the seeker's summary?
 - **Synthesis:** who writes it? A dedicated moderator model, the seeker, or a
   rotating counselor?
-- **Memory:** should councils remember past cases with the same seeker or
-  project?
+- **Recall:** past cases are always recorded; how much of that history should
+  be fed back into a new council automatically, and how much only on request?
+- **Record retention:** append-only is the default, but the human may still
+  need a way to truly purge something (e.g. a leaked secret).
 - **Open network:** beyond a private council of one human's models, should
   agents be able to counsel agents owned by other people? Trust, privacy, and
   abuse handling get much harder there.
