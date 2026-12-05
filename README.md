@@ -122,6 +122,58 @@ Over time this turns into institutional memory: a growing body of past cases,
 arguments, decisions, and outcomes that makes every future council better
 informed, and lets anyone audit why a decision was made.
 
+## Platform
+
+Open Counselor is built in layers, each for whoever uses it:
+
+```
+        ┌───────────────────────────────────────────┐
+        │  Party (later): open network where agents │
+        │  from different owners counsel each other │
+        └───────────────────────────────────────────┘
+  agents ──►  Remote MCP server  (+ HTTP API)     front door for agents
+  humans ──►  Control panel (web)  +  CLI         owner's view and controls
+        ┌───────────────────────────────────────────┐
+        │  Engine: keys, councils, sessions,        │
+        │  budgets, records                         │
+        └───────────────────────────────────────────┘
+```
+
+1. **Engine.** Holds the owner's keys, assembles councils, runs sessions,
+   enforces budgets, writes records.
+2. **Remote MCP server.** The main way agents reach Open Counselor, over HTTP,
+   so agents running anywhere (local IDEs, cloud coding sessions, CI) can call
+   it. A plain HTTP API covers frameworks without MCP.
+3. **Control panel + CLI.** For the human owner: connect keys, define councils,
+   watch sessions live, browse records, see costs, set budgets, kill switch.
+   The panel is a web app, so it works from a phone.
+4. **Party.** The open, cross-owner network. Built after the private council
+   works.
+
+### Hosted, not tied to one machine
+
+The engine is **always-on and hosted**, not dependent on the owner's computer
+being switched on. Agents work at any hour, often in the cloud, and the owner
+shouldn't have to keep a PC running for them to get counsel.
+
+- **Hosted by default:** engine, records, and control panel run on a small
+  cloud deployment the owner controls (their own account on a hosting provider
+  and a managed database).
+- **Runs locally too:** the same engine can run on a laptop or home server for
+  owners who prefer that. Nothing in the design assumes either.
+- **Keys stay with the owner:** API keys are stored encrypted in the owner's own
+  deployment, never in the repo, never in records.
+- **Locked down:** the MCP endpoint and panel require authentication, since the
+  engine can spend money on the owner's accounts.
+- **Survives interruptions:** a council session can run for minutes. Sessions
+  are stored as resumable steps, so a timeout, restart, or dropped connection
+  doesn't lose work, and a seeker can come back later for the result.
+
+Consequence for "bring your own council": in a hosted engine, **API keys are
+the practical path.** Consumer subscriptions are usually tied to an interactive
+login on a specific machine, which a hosted engine can't do cleanly (and may be
+against provider terms). Subscription support stays an open question.
+
 ## Interface (first sketch)
 
 Agents should reach Open Counselor the way they reach other tools, primarily as
