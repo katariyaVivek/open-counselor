@@ -118,7 +118,7 @@ file; paste it and press Enter. Nothing is shown while you paste, so the token
 stays off the screen and out of shell history:
 
 ```sh
-read -rsp "Runner token: " T; echo; printf 'OC_HUB_URL=https://open-counselor-hub.vivek-bce.workers.dev\nOC_RUNNER_TOKEN=%s\nOC_COUNSELORS=codex\nOC_CODEX_MODELS=gpt-6.2-astra:high,gpt-6.2-sol:medium,gpt-6.2-luna:low\nOC_MAX_CONCURRENCY=3\n' "$T" | sudo tee /etc/open-counselor/runner.env >/dev/null; unset T; sudo chmod 600 /etc/open-counselor/runner.env; echo saved
+read -rsp "Runner token: " T; echo; printf 'OC_HUB_URL=https://open-counselor-hub.vivek-bce.workers.dev\nOC_RUNNER_TOKEN=%s\nOC_COUNSELORS=codex\nOC_CODEX_MODELS=gpt-6.2-astra:high,gpt-6.2-sol:medium,gpt-6-luna:low\nOC_MAX_CONCURRENCY=3\n' "$T" | sudo tee /etc/open-counselor/runner.env >/dev/null; unset T; sudo chmod 600 /etc/open-counselor/runner.env; echo saved
 ```
 
 `OC_CODEX_MODELS` lists the Codex models to offer, most capable first, each
@@ -126,7 +126,7 @@ with an optional reasoning effort (`model:effort`). Each entry becomes its own
 counselor, and the first one leads councils and writes the synthesis. Check
 the names your account offers with `/model` inside `codex` (as `counselor`),
 and test one with
-`echo hi | codex exec --skip-git-repo-check --sandbox read-only -m gpt-6.2-luna -c model_reasoning_effort='"low"' -`.
+`echo hi | codex exec --skip-git-repo-check --sandbox read-only -m gpt-6-luna -c model_reasoning_effort='"low"' -`.
 Keep `OC_MAX_CONCURRENCY` equal to the number of models so a council's
 answers run side by side; the Codex CLI is light enough for that on 1 GB with
 swap.
@@ -150,7 +150,7 @@ sudo journalctl -u open-counselor-runner -n 20 --no-pager
 ```
 
 You should see one `counselor ...` line per model, then
-`connected as "oracle-vm", serving: gpt-6.2-astra-high, gpt-6.2-sol-medium, gpt-6.2-luna-low`.
+`connected as "oracle-vm", serving: gpt-6.2-astra-high, gpt-6.2-sol-medium, gpt-6-luna-low`.
 In the control panel, **Counselors → Available now** lists them with adapter
 `runner`; new councils take the first three, and the first writes the
 synthesis.

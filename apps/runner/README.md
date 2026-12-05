@@ -37,7 +37,7 @@ timeout (about 4.5 minutes).
 | `OC_RUNNER_TOKEN` | required | One of the tokens in the hub's `RUNNER_TOKENS` secret |
 | `OC_COUNSELORS` | `codex,gemini-cli` | Which CLIs to offer; missing ones are skipped |
 | `OC_MAX_CONCURRENCY` | `2` | Turns answered at the same time; set it to the number of Codex models so a council's turns don't queue |
-| `OC_CODEX_MODELS` | Codex default model | Comma-separated `model[:effort]`, most capable first, e.g. `gpt-6.2-astra:high,gpt-6.2-sol:medium,gpt-6.2-luna:low`. Each entry is its own counselor (id `gpt-6.2-astra-high`); the first leads the default council and writes the synthesis. Effort is passed as `model_reasoning_effort` |
+| `OC_CODEX_MODELS` | Codex default model | Comma-separated `model[:effort]`, most capable first, e.g. `gpt-6.2-astra:high,gpt-6.2-sol:medium,gpt-6-luna:low`. Each entry is its own counselor (id `gpt-6.2-astra-high`); the first leads the default council and writes the synthesis. Effort is passed as `model_reasoning_effort` |
 | `OC_CODEX_BIN` / `OC_GEMINI_BIN` | `codex` / `gemini` | CLI paths |
 | `OC_GEMINI_MODEL` | CLI default | Model override |
 

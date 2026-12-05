@@ -41,7 +41,7 @@ const EFFORT_RE = /^[a-z]{1,16}$/;
 
 /**
  * Parses OC_CODEX_MODELS: comma-separated `model[:effort]`, most capable first,
- * e.g. "gpt-6.2-astra:high,gpt-6.2-sol:medium,gpt-6.2-luna:low". The first
+ * e.g. "gpt-6.2-astra:high,gpt-6.2-sol:medium,gpt-6-luna:low". The first
  * entry leads the hub's default council and writes its synthesis.
  */
 export function parseCodexModels(raw: string): CodexVariant[] {
