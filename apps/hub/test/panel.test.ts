@@ -101,6 +101,8 @@ describe("panel pages", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-security-policy")).toContain("default-src 'none'");
     expect(res.headers.get("cache-control")).toBe("no-store");
+    // Browsers must send a real Origin on the login form post (no-referrer would send "null").
+    expect(res.headers.get("referrer-policy")).toBe("same-origin");
     const body = await res.text();
     expect(body).toContain(`/panel/s/${sessionId}`);
     expect(body).toContain("XSS probe &lt;script&gt;");

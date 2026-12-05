@@ -226,25 +226,28 @@ async function counselorsPage(env: HubEnv): Promise<Response> {
     html`
       <h1>Counselors</h1>
       <p class="muted">Who has sat on councils, how often they answered or failed, and the tokens they used. Workers AI and Gemini free tiers bill nothing up to their daily limits.</p>
-      <div class="card table">
-        <table>
-          <thead><tr><th>Counselor</th><th class="num">Sessions</th><th class="num">Answered</th><th class="num">Errors</th><th class="num">Tokens in / out</th></tr></thead>
-          <tbody>
-            ${stats.map(
-              (s) => html`<tr>
-                <td><strong>${s.counselorId}</strong>${availableIds.has(s.counselorId) ? "" : html` <span class="pill mode">retired</span>`}<div class="small muted">${s.model ?? ""} · last ${timeAgo(s.lastSeen)}${s.syntheses ? ` · moderated ${s.syntheses}` : ""}</div></td>
-                <td class="num">${s.sessions}</td>
-                <td class="num">${s.opinions}</td>
-                <td class="num">${s.errors}</td>
-                <td class="num">${formatTokens(s.inputTokens)} / ${formatTokens(s.outputTokens)}</td>
-              </tr>`,
-            )}
-            ${neverUsed.map(
-              (c) => html`<tr><td><strong>${c.id}</strong><div class="small muted">${c.model} · not used yet</div></td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0 / 0</td></tr>`,
-            )}
-          </tbody>
-        </table>
-      </div>
+      ${stats.map(
+        (s) => html`<div class="card">
+          <div class="turn-head">
+            <strong>${s.counselorId}${availableIds.has(s.counselorId) ? "" : html` <span class="pill mode">retired</span>`}</strong>
+            <span class="muted small">last ${timeAgo(s.lastSeen)}</span>
+          </div>
+          <div class="small muted">${s.model ?? ""}</div>
+          <div class="meta" style="margin-top:8px">
+            <span>${s.sessions} session${s.sessions === 1 ? "" : "s"}</span>
+            <span>${s.opinions} answered</span>
+            ${s.syntheses ? html`<span>${s.syntheses} moderated</span>` : ""}
+            <span style="${s.errors ? "color:var(--bad)" : ""}">${s.errors} error${s.errors === 1 ? "" : "s"}</span>
+            <span>${formatTokens(s.inputTokens)} in · ${formatTokens(s.outputTokens)} out</span>
+          </div>
+        </div>`,
+      )}
+      ${neverUsed.map(
+        (c) => html`<div class="card">
+          <div class="turn-head"><strong>${c.id}</strong><span class="muted small">not used yet</span></div>
+          <div class="small muted">${c.model}</div>
+        </div>`,
+      )}
       <h2>Available now</h2>
       <div class="card">
         ${available.length
