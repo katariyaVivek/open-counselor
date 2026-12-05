@@ -2,6 +2,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { authenticate } from "./auth.js";
 import type { HubEnv } from "./env.js";
 import { createServer } from "./mcp.js";
+import { handlePanel } from "./panel/routes.js";
 
 export { CouncilSession } from "./session.js";
 
@@ -14,6 +15,9 @@ export default {
     if (url.pathname === "/health") {
       return Response.json({ ok: true, service: "open-counselor-hub" });
     }
+
+    if (url.pathname === "/") return Response.redirect(`${url.origin}/panel`, 302);
+    if (url.pathname === "/panel" || url.pathname.startsWith("/panel/")) return handlePanel(request, env);
 
     if (url.pathname === "/mcp") {
       // Let CORS preflight through to the MCP handler; everything else needs a token.

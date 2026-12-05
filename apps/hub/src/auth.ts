@@ -7,7 +7,7 @@ async function sha256(value: string): Promise<ArrayBuffer> {
 }
 
 /** Constant-time comparison: hashing first makes both inputs the same length. */
-async function safeEqual(a: string, b: string): Promise<boolean> {
+export async function safeEqual(a: string, b: string): Promise<boolean> {
   const [ha, hb] = await Promise.all([sha256(a), sha256(b)]);
   return crypto.subtle.timingSafeEqual(ha, hb);
 }

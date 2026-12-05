@@ -231,7 +231,8 @@ Counselor-side:
 ## Status
 
 - **M1 hub: deployed on Cloudflare (free plan) and verified with live councils.** See [`apps/hub`](apps/hub/README.md).
-- Next: the control panel (M2), then runners for subscriptions (M3).
+- **M2 control panel: built** at `/panel` on the hub.
+- Next: runners for subscriptions (M3).
   Full plan in [`docs/PLAN-v0.md`](docs/PLAN-v0.md).
 
 ## Repository

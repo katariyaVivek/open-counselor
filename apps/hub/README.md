@@ -6,6 +6,7 @@ remote MCP to convene a council of AI models. Runs on Cloudflare's free plan.
 - **MCP endpoint** at `/mcp` (bearer-token auth)
 - **One Durable Object per council session**, so sessions survive restarts and resume
 - **D1 ledger**: append-only records of cases, councils, opinions, syntheses, events
+- **Control panel** at `/panel`: browse sessions and transcripts from a phone
 - **Counselors**: Workers AI models (free daily allocation) and, optionally,
   Gemini via a free-tier API key. Subscription-backed counselors come later,
   through runners (see [`docs/PLAN-v0.md`](../../docs/PLAN-v0.md)).
@@ -94,4 +95,25 @@ The ledger lives in D1 (`migrations/0001_init.sql`). Triggers reject every
 npx wrangler d1 execute DB --remote --command "SELECT * FROM cases ORDER BY created_at DESC LIMIT 10"
 ```
 
-A control panel for browsing records from a phone is milestone M2.
+## Control panel
+
+Owner-only, read-only views of the ledger at `/panel`, built for a phone:
+
+- **Sessions**: every council, newest first, with status, mode, seeker, answers,
+  errors, and tokens; search across case text; running sessions refresh themselves
+- **Session**: synthesis, each counselor's opinion (or failure), the case brief,
+  redaction notes, decisions/outcomes, and the event timeline
+- **Counselors**: sessions, answers, errors, and tokens per counselor, plus who
+  is available right now
+
+Log in by pasting the panel token; the hub sets a signed, HttpOnly, `SameSite=Strict`
+cookie for 30 days. Rotating the token logs every browser out. Set it with:
+
+```sh
+openssl rand -hex 32
+npx wrangler secret put PANEL_TOKEN --env=""
+```
+
+Pages are server-rendered with no JavaScript; model output is escaped and only
+a small markdown subset is rendered. A strict Content-Security-Policy blocks
+scripts entirely.

@@ -41,7 +41,7 @@ transcript from a phone.
 | Session engine | Durable Objects (SQLite-backed, available on free plan) | One object per session holds its state and steps, so sessions survive restarts and can run for minutes via alarms |
 | Ledger | D1 | Queryable history across all sessions; 500 MB per DB on free |
 | Control panel | Workers static assets | Same deployment, no extra host |
-| Panel login | Cloudflare Access (free for small teams) | Real login with no auth code to write |
+| Panel login | Owner token + signed cookie (Cloudflare Access can be layered on later) | No Zero Trust setup needed |
 | Free counselor | Workers AI | Open models with a free daily allocation, no key needed |
 | Secrets | Worker secrets | Owner token, runner tokens, optional API keys |
 
@@ -154,7 +154,7 @@ corrections(id, target_table, target_id, note, created_at)
 
 - MCP endpoint: bearer token per seeker (owner creates tokens in the panel).
 - Runner endpoint: separate token per runner, revocable.
-- Panel: behind Cloudflare Access.
+- Panel: owner-token login, signed HttpOnly SameSite=Strict cookie, strict CSP, no JavaScript.
 - Budgets enforced in the Session object: max counselors, rounds, tokens,
   wall time.
 - Counselor output is returned to the seeker as **data** (clearly labeled),
@@ -177,7 +177,7 @@ against the local Workers runtime).
 | | Deliverable | Done when |
 |---|---|---|
 | **M1** ✅ deployed | Hub skeleton: MCP `convene` / `get_session`, Session DO, D1 ledger, `workers-ai` + `gemini-api` counselors, `advise`, `critique`, `hammer` modes | A cloud agent session calls `convene` and gets a 2-counselor answer with synthesis; rows are in D1 |
-| **M2** | Control panel (read-only): session list, transcripts, costs; Cloudflare Access | Owner reads a full transcript from a phone |
+| **M2** ✅ | Control panel (read-only): session list, transcripts, costs; owner-token login (Cloudflare Access optional later) | Owner reads a full transcript from a phone |
 | **M3** | Runner with `codex-cli` and `gemini-cli`; runner tokens; offline handling | A council includes a subscription-backed model running on a free VM |
 | **M4** | `claude-cli` adapter (after terms check), `critique` + `hammer` modes, `ask`, `close`, `search_records` | Full v0 tool set works end to end |
 | **M5** | Budgets, redaction, token management in the panel | Ready for daily use |
