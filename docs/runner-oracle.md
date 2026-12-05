@@ -13,11 +13,16 @@ Time: about 20 minutes. Cost: $0 on Oracle's Always Free tier.
 
 1. Sign up at **cloud.oracle.com** (Always Free account; a card is asked for
    identity checks but Always Free resources aren't charged).
+   **Home region:** pick the one nearest you, in a country where both ChatGPT
+   and Gemini are officially available. It can't be changed later, and Always
+   Free servers can only be created there. Latency hardly matters for the
+   runner, so don't overthink it.
 2. Menu → **Compute → Instances → Create instance**.
 3. **Image**: Canonical Ubuntu 24.04.
 4. **Shape**: *Ampere* `VM.Standard.A1.Flex` with 1 OCPU and 6 GB memory
    (Always Free). If it says "out of capacity", try another availability
-   domain, or pick the AMD `VM.Standard.E2.1.Micro` (also Always Free).
+   domain or try again later, or pick the AMD `VM.Standard.E2.1.Micro` (also
+   Always Free, but only 1 GB of memory: set `OC_MAX_CONCURRENCY=1` in step 5).
 5. **SSH keys**: choose **Generate a key pair** and **save the private key**
    (or paste a public key you already have).
 6. Leave networking as is (a public IP, only SSH allowed in). **Create**.
