@@ -16,7 +16,7 @@ const mcpHandler = createMcpHandler(createServer, { route: "/mcp" });
 
 type Ctx = ExecutionContext & { props?: AgentProps; auth?: { clientId?: string } };
 
-/** /mcp, reached only with a valid token: an OAuth access token, a panel token, or one from SEEKER_TOKENS. */
+/** /mcp, reached only with a valid token: an OAuth access token or a panel token. */
 const api = {
   async fetch(request: Request, env: HubEnv, ctx: Ctx): Promise<Response> {
     if (ctx.props?.tokenId) ctx.waitUntil(touchSeekerToken(env.DB, ctx.props.tokenId).catch(() => {}));

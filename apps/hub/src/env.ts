@@ -10,7 +10,6 @@ export interface HubEnv extends Omit<Env, "SESSIONS" | "RUNNERS"> {
   /** How long a turn waits for a runner to come online (ms). Default 30000. */
   RUNNER_WAIT_MS?: string;
   /** JSON object: bearer token -> seeker name. */
-  SEEKER_TOKENS?: string;
   /** Optional Google AI Studio key. Adds the `gemini` counselor. */
   GEMINI_API_KEY?: string;
   /** Encrypts API keys saved in the panel (at least 32 characters). */

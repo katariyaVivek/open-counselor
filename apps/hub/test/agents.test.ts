@@ -63,8 +63,8 @@ describe("agent tokens", () => {
     expect(list).toContain("1 round today");
     expect(list).not.toContain("last used never");
     expect(list).not.toContain(token); // never shown again
-    expect(list).toContain("test-agent"); // from the SEEKER_TOKENS secret
-    expect(list).toContain("from the <code>SEEKER_TOKENS</code> secret");
+    expect(list).toContain("test-agent");
+    expect(list).not.toContain("SEEKER_TOKENS");
 
     const id = await db.prepare("SELECT id FROM seeker_tokens WHERE name = 'phone-claude'").first<string>("id");
     expect(flashOf(await p.post("/panel/connections/agents/revoke", { id: id! }))).toContain("Token revoked");

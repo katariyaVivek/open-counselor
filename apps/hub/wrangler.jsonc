@@ -74,7 +74,6 @@
   },
 
   // Secrets (set with `npx wrangler secret put <NAME>`, never commit them):
-  //   SEEKER_TOKENS   optional, older setups: JSON bearer token -> agent name (agents are now added in the panel)
   //   GEMINI_API_KEY  optional, Google AI Studio key (free tier) to add a Gemini counselor
   //   PANEL_TOKEN     control panel login token (32+ random characters)
   //   RUNNER_TOKENS   JSON object mapping runner token -> runner name, e.g. {"<long-random>":"oracle-vm"}

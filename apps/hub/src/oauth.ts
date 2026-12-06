@@ -5,7 +5,6 @@ import {
   type OAuthHelpers,
   type OAuthProviderOptions,
 } from "@cloudflare/workers-oauth-provider";
-import { parseSeekerTokens, safeEqual } from "./auth.js";
 import { recordConfigEvent } from "./config-store.js";
 import type { HubEnv } from "./env.js";
 import { dayStart, findSeekerToken, SEEKER_TOKEN_PREFIX } from "./limits.js";
@@ -19,7 +18,7 @@ import { dayStart, findSeekerToken, SEEKER_TOKEN_PREFIX } from "./limits.js";
  * token and refresh endpoints) with its state in OAUTH_KV. The hub owns the
  * sign-in and consent page (/authorize, see panel/connect.ts): the owner
  * signs in with the panel token and names the agent the app will act as.
- * Tokens created in the panel, and the SEEKER_TOKENS secret, keep working.
+ * Tokens created in the panel keep working.
  */
 
 /** Every OAuth grant belongs to the hub's one owner. */
@@ -62,7 +61,7 @@ function options(origin: string, env: HubEnv, api: Handler, app: Handler): OAuth
   };
 }
 
-/** Panel tokens (ocs_...) and the SEEKER_TOKENS secret. Revoked or unknown tokens fail with a message saying what to do. */
+/** Panel tokens (ocs_...). Revoked or unknown ones fail with a message saying what to do. */
 async function resolveToken(env: HubEnv, token: string): Promise<AgentProps | null> {
   if (token.startsWith(SEEKER_TOKEN_PREFIX)) {
     const found = await findSeekerToken(env.DB, token);
@@ -72,14 +71,7 @@ async function resolveToken(env: HubEnv, token: string): Promise<AgentProps | nu
       statusCode: 401,
     });
   }
-  const tokens = parseSeekerTokens(env.SEEKER_TOKENS);
-  if (!tokens) return null;
-  let seeker: string | null = null;
-  // Compare against every token so timing doesn't reveal which one matched.
-  for (const [t, name] of tokens) {
-    if ((await safeEqual(token, t)) && seeker === null) seeker = name;
-  }
-  return seeker ? { seeker } : null;
+  return null;
 }
 
 const providers = new Map<string, OAuthProvider<HubEnv>>();

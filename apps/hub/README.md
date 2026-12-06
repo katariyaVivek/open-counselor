@@ -121,10 +121,13 @@ Run the hub locally with mock counselors (no Cloudflare account needed):
 
 ```sh
 cd apps/hub
-cp .dev.vars.example .dev.vars          # then set a token in it
+cp .dev.vars.example .dev.vars          # then set the tokens in it
 npx wrangler d1 migrations apply DB --local --env test
 npm run dev:local                       # http://localhost:8787/mcp
 ```
+
+Connect a client to `http://localhost:8787/mcp` (it signs in with your
+`PANEL_TOKEN`), or create a token at `http://localhost:8787/panel/connections`.
 
 ## Deploy (Cloudflare free plan)
 
@@ -199,8 +202,7 @@ way.
 
 Give each agent its own name: it's recorded on every case it opens, it has its
 own daily count, and revoking it cuts off only that agent. Only a hash of each
-token is stored. Older setups with a `SEEKER_TOKENS` secret keep working; its
-agents are listed on the same page.
+token is stored.
 
 ## Limits and the pause switch
 
@@ -281,7 +283,6 @@ Secrets (set with `npx wrangler secret put <NAME> --env=""`):
 |---|---|
 | `PANEL_TOKEN` | Panel login (32+ characters, e.g. `openssl rand -hex 32`). Rotating it logs every browser out |
 | `KEYS_SECRET` | Encrypts saved API keys (32+ characters). Losing it means re-entering keys |
-| `SEEKER_TOKENS` | Optional, older setups: JSON `{"<token>": "<agent name>"}`. Agents added in the panel don't need it |
 | `RUNNER_TOKENS` | Optional JSON `{"<token>": "<server name>"}`; servers added in the panel don't need it |
 
 Log in by pasting the panel token; the hub sets a signed, HttpOnly,

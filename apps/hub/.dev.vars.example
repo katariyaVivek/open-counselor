@@ -1,4 +1,4 @@
 # Copy to .dev.vars for `npm run dev:local` / `wrangler dev`. Never commit the real file.
-SEEKER_TOKENS={"replace-with-a-long-random-token":"my-agent"}
 PANEL_TOKEN=replace-with-at-least-32-random-characters
+KEYS_SECRET=replace-with-at-least-32-random-characters
 # GEMINI_API_KEY=

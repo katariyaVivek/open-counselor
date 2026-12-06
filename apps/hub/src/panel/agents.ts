@@ -1,4 +1,3 @@
-import { legacySeekerNames } from "../auth.js";
 import type { HubEnv } from "../env.js";
 import {
   AGENT_NAME,
@@ -111,7 +110,6 @@ export async function agentsSections(env: HubEnv, origin: string): Promise<Raw> 
     usageToday(env.DB),
     listConnectedApps(env, origin),
   ]);
-  const legacy = legacySeekerNames(env.SEEKER_TOKENS);
   const active = tokens.filter((t) => !t.revokedAt);
   const revoked = tokens.filter((t) => t.revokedAt);
   const today = (name: string) => usage.roundsByAgent.get(name) ?? 0;
@@ -131,12 +129,8 @@ export async function agentsSections(env: HubEnv, origin: string): Promise<Raw> 
         <form method="post" action="/panel/connections/agents/revoke"><input type="hidden" name="id" value="${t.id}"><button class="small danger">Revoke</button></form>
       </div></div>`,
     )}
-    ${legacy.length
-      ? html`<div class="card"><p class="small" style="margin:0"><b>${legacy.join(", ")}</b> <span class="muted">· ${legacy.map((n) => `${today(n)} today`).join(", ")} · from the <code>SEEKER_TOKENS</code> secret</span></p>
-          <p class="small muted">To manage it here: create a token with the same name, switch the agent to it, then remove the secret (Cloudflare dashboard: the Worker's Settings, Variables and Secrets; or <code>wrangler secret delete SEEKER_TOKENS</code>).</p></div>`
-      : ""}
-    ${!active.length && !legacy.length && !apps.length ? html`<div class="card muted">No agents yet. Connect an app below.</div>` : ""}
-    <details class="card" ${active.length || legacy.length || apps.length ? "" : "open"}>
+    ${!active.length && !apps.length ? html`<div class="card muted">No agents yet. Connect an app below.</div>` : ""}
+    <details class="card" ${active.length || apps.length ? "" : "open"}>
       <summary>Connect an app (Claude, ChatGPT, Codex, Antigravity)</summary>
       <p class="small">Add this hub as a connector or MCP server with this URL, then sign in when it asks:</p>
       <pre class="copy">${origin}/mcp</pre>
