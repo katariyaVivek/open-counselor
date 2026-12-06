@@ -358,7 +358,7 @@ async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Resp
     listApiKeys(env.DB),
     listRunnerTokens(env.DB),
     listConfigEvents(env.DB, 15),
-    agentsSections(env),
+    agentsSections(env, url.origin),
   ]);
   const secretOk = keysSecretReady(env.KEYS_SECRET);
 

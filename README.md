@@ -243,6 +243,9 @@ Counselor-side:
   `search_records` over everything past.
 - **Daily use (M5):** a token per agent from the panel, daily limits, and a
   pause switch.
+- **Connect by URL:** add the hub as a connector in Claude (including cloud
+  sessions), Claude Code, ChatGPT, Codex or Antigravity, and sign in once
+  ([how](apps/hub/README.md#connect-an-agent)).
 - Next: a Claude runner after a terms check. Full plan in [`docs/PLAN-v0.md`](docs/PLAN-v0.md).
 
 ## Repository

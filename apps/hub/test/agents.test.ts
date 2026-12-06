@@ -70,7 +70,7 @@ describe("agent tokens", () => {
     expect(flashOf(await p.post("/panel/connections/agents/revoke", { id: id! }))).toContain("Token revoked");
     const refused = await hub.fetch(new Request(`${BASE}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: "{}" }));
     expect(refused.status).toBe(401);
-    expect(((await refused.json()) as { error: string }).error).toContain("revoked");
+    expect(((await refused.json()) as { error_description: string }).error_description).toContain("revoked");
     expect(flashOf(await p.post("/panel/connections/agents/revoke", { id: id! }))).toContain("already revoked");
   });
 

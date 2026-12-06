@@ -136,6 +136,9 @@ npx wrangler login                      # or set CLOUDFLARE_API_TOKEN
 npx wrangler d1 create open-counselor
 npx wrangler d1 migrations apply DB --remote
 
+# OAuth connector state; paste the printed id into wrangler.jsonc (OAUTH_KV)
+npx wrangler kv namespace create OAUTH_KV
+
 # 2. Panel login and key encryption (32+ characters each, e.g. openssl rand -hex 32)
 npx wrangler secret put PANEL_TOKEN --env=""
 npx wrangler secret put KEYS_SECRET --env=""
@@ -144,7 +147,7 @@ npx wrangler secret put KEYS_SECRET --env=""
 npm run deploy
 ```
 
-Then create a token for each agent in the panel (**Connections → Agents**).
+Then connect your apps (see [Connect an agent](#connect-an-agent)).
 
 The hub is then at `https://open-counselor-hub.<your-subdomain>.workers.dev`.
 Check `GET /health`.
@@ -154,8 +157,36 @@ Counselor models are configured in `wrangler.jsonc` (`WORKERS_AI_MODELS`,
 
 ## Connect an agent
 
-Create a token in the panel (**Connections → Agents → Add an agent**). It's
-shown once, with the command for Claude Code:
+**By URL (recommended).** The hub is an OAuth-protected MCP server, so most AI
+apps add it like any other connector. Give the app this URL:
+
+```
+https://open-counselor-hub.<your-subdomain>.workers.dev/mcp
+```
+
+The app opens your hub in a browser. Sign in with your panel token, check which
+app is asking and where it sends you back to, choose the agent name it will use,
+and press **Allow**. There's nothing to copy and no token to keep.
+
+| App | Where |
+|---|---|
+| Claude (web, desktop, mobile) | Settings → Connectors → **Add custom connector**. Connectors added here also reach new Claude Code on the web (cloud) sessions. |
+| Claude Code (CLI) | `claude mcp add --transport http open-counselor <url>`, then `/mcp` to sign in |
+| ChatGPT | Add a custom MCP server/app with the URL (Developer mode, under Settings → Apps; where your plan offers it) |
+| Codex CLI | `codex mcp add open-counselor --url <url>`, then `codex mcp login open-counselor` |
+| Antigravity | In its MCP config: `"open-counselor": { "serverUrl": "<url>" }` |
+
+Each connected app appears in the panel under **Connections → Agents**, with
+its own daily count, the same limits and pause switch, and a **Disconnect**
+button that revokes its access at once. Apps register themselves (Dynamic
+Client Registration, or a Client ID Metadata Document, which shows the app's
+verified domain on the consent page); at most 25 new registrations a day are
+accepted. Access tokens last an hour and are refreshed by the app; a connection
+unused for 90 days has to sign in again.
+
+**With a token (scripts, CI, clients without OAuth).** Create one in the panel
+(**Connections → Agents → Create a token instead**). It's shown once, with the
+command for Claude Code:
 
 ```sh
 claude mcp add --transport http open-counselor \
@@ -164,28 +195,15 @@ claude mcp add --transport http open-counselor \
 ```
 
 Any MCP client that supports Streamable HTTP and custom headers works the same
-way: URL `.../mcp`, header `Authorization: Bearer <token>`.
+way. For cloud sessions without the connector, the environment can hold the
+token instead: a **network secret** for the hub's host (the proxy adds it to
+every request), an `OPEN_COUNSELOR_URL` variable with the hub's address, and
+this repository's [`.mcp.json`](../../.mcp.json), which reads both.
 
-**Claude Code on the web (cloud sessions).** A `claude mcp add` on your own
-computer doesn't carry over to the cloud, and a token must never be committed.
-Instead:
-
-1. In the cloud environment's settings, add a **network secret** for your hub's
-   host (`open-counselor-hub.<your-subdomain>.workers.dev`): the agent token as
-   a Bearer token. The environment's proxy adds it to every request to the hub.
-2. Add an environment variable `OPEN_COUNSELOR_URL` with the hub's address
-   (`https://open-counselor-hub.<your-subdomain>.workers.dev`).
-3. Commit this repository's [`.mcp.json`](../../.mcp.json) (or the same file in
-   any other repository you want council access in). It reads the address from
-   `OPEN_COUNSELOR_URL`; the token is filled in by the proxy, or from
-   `OPEN_COUNSELOR_TOKEN` outside the cloud.
-
-New sessions in that environment then have the council's tools.
-
-Give each agent its own token: its name is recorded on every case it opens,
-it has its own daily count, and revoking it cuts off only that agent. Only a
-hash of each token is stored. Tokens in the older `SEEKER_TOKENS` secret keep
-working and are listed on the same page.
+Give each agent its own name: it's recorded on every case it opens, it has its
+own daily count, and revoking it cuts off only that agent. Only a hash of each
+token is stored. Tokens in the older `SEEKER_TOKENS` secret keep working and
+are listed on the same page.
 
 ## Limits and the pause switch
 

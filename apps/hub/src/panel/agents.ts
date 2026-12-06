@@ -13,6 +13,7 @@ import {
   type Limits,
   type Usage,
 } from "../limits.js";
+import { disconnectApp, listConnectedApps } from "../oauth.js";
 import { back, str } from "./forms.js";
 import { formatTokens, html, timeAgo, type Raw } from "./html.js";
 
@@ -44,6 +45,11 @@ export async function handleAgents(
     const id = str(await request.formData(), "id", 40);
     const done = UUID.test(id) && (await revokeSeekerToken(env.DB, id));
     return back("/panel/connections#agents", done ? { ok: "Token revoked. That agent can't call the hub any more." } : { err: "That token was already revoked." });
+  }
+  if (path === "/panel/connections/apps/disconnect") {
+    const clientId = str(await request.formData(), "client_id", 300);
+    const done = clientId !== "" && (await disconnectApp(env, url.origin, clientId));
+    return back("/panel/connections#agents", done ? { ok: "Disconnected. That app has to sign in again to use the council." } : { err: "That app was already disconnected." });
   }
   if (path === "/panel/limits") {
     const form = await request.formData();
@@ -98,8 +104,13 @@ function pausedNotice(returnTo: string): Raw {
     <form method="post" action="/panel/pause" style="margin-top:8px"><input type="hidden" name="paused" value="0"><input type="hidden" name="return" value="${returnTo}"><button class="small">Resume councils</button></form></div>`;
 }
 
-export async function agentsSections(env: HubEnv): Promise<Raw> {
-  const [tokens, limits, usage] = await Promise.all([listSeekerTokens(env.DB), getLimits(env.DB), usageToday(env.DB)]);
+export async function agentsSections(env: HubEnv, origin: string): Promise<Raw> {
+  const [tokens, limits, usage, apps] = await Promise.all([
+    listSeekerTokens(env.DB),
+    getLimits(env.DB),
+    usageToday(env.DB),
+    listConnectedApps(env, origin),
+  ]);
   const legacy = legacySeekerNames(env.SEEKER_TOKENS);
   const active = tokens.filter((t) => !t.revokedAt);
   const revoked = tokens.filter((t) => t.revokedAt);
@@ -107,7 +118,13 @@ export async function agentsSections(env: HubEnv): Promise<Raw> {
 
   return html`
     <h2 id="agents">Agents</h2>
-    <p class="muted small">Each agent that asks for counsel (Claude Code, a CI job, another assistant) gets its own token, so you can see who convened what, limit it, and cut it off.</p>
+    <p class="muted small">Each agent that asks for counsel has its own name, daily count and off switch, so you can see who convened what, limit it, and cut it off.</p>
+    ${apps.map(
+      (a) => html`<div class="card"><div class="controls" style="justify-content:space-between;margin:0">
+        <span><b>${a.agent}</b> <span class="small muted">${a.clientName} · ${today(a.agent)} round${today(a.agent) === 1 ? "" : "s"} today · last used ${a.lastUsedAt ? timeAgo(a.lastUsedAt) : "never"} · connected ${timeAgo(a.connectedAt)} · returns to ${a.redirectHost}</span></span>
+        <form method="post" action="/panel/connections/apps/disconnect"><input type="hidden" name="client_id" value="${a.clientId}"><button class="small danger">Disconnect</button></form>
+      </div></div>`,
+    )}
     ${active.map(
       (t) => html`<div class="card"><div class="controls" style="justify-content:space-between;margin:0">
         <span><b>${t.name}</b> <span class="small muted">${today(t.name)} round${today(t.name) === 1 ? "" : "s"} today · last used ${t.lastUsedAt ? timeAgo(t.lastUsedAt) : "never"} · created ${timeAgo(t.createdAt)}</span></span>
@@ -118,9 +135,21 @@ export async function agentsSections(env: HubEnv): Promise<Raw> {
       ? html`<div class="card"><p class="small" style="margin:0"><b>${legacy.join(", ")}</b> <span class="muted">· ${legacy.map((n) => `${today(n)} today`).join(", ")} · from the <code>SEEKER_TOKENS</code> secret</span></p>
           <p class="small muted">To manage it here: create a token with the same name, switch the agent to it, then remove the secret (Cloudflare dashboard: the Worker's Settings, Variables and Secrets; or <code>wrangler secret delete SEEKER_TOKENS</code>).</p></div>`
       : ""}
-    ${!active.length && !legacy.length ? html`<div class="card muted">No agents yet. Add one to connect Claude Code or any MCP client.</div>` : ""}
-    <details class="card" ${active.length || legacy.length ? "" : "open"}>
-      <summary>Add an agent</summary>
+    ${!active.length && !legacy.length && !apps.length ? html`<div class="card muted">No agents yet. Connect an app below.</div>` : ""}
+    <details class="card" ${active.length || legacy.length || apps.length ? "" : "open"}>
+      <summary>Connect an app (Claude, ChatGPT, Codex, Antigravity)</summary>
+      <p class="small">Add this hub as a connector or MCP server with this URL, then sign in when it asks:</p>
+      <pre class="copy">${origin}/mcp</pre>
+      <ul class="small">
+        <li><b>Claude</b> (web, app, Claude Code on the web): Settings, Connectors, Add custom connector.</li>
+        <li><b>ChatGPT</b>: add a custom MCP server (under Plugins, or Settings, Apps with Developer mode).</li>
+        <li><b>Codex CLI</b>: <code>codex mcp add open-counselor --url ${origin}/mcp</code>, then <code>codex mcp login open-counselor</code>.</li>
+        <li><b>Antigravity</b>: add <code>"open-counselor": {"serverUrl": "${origin}/mcp"}</code> to its MCP config.</li>
+      </ul>
+      <p class="small muted">You'll sign in here with your panel token, see which app is asking, and pick the agent name it uses.</p>
+    </details>
+    <details class="card">
+      <summary>Create a token instead (scripts, CI)</summary>
       <form class="controls" method="post" action="/panel/connections/agents">
         <input type="text" name="name" placeholder="Name, e.g. claude-code-phone" maxlength="40" pattern="[A-Za-z0-9._\\-]{1,40}" required>
         <button class="small">Create token</button>

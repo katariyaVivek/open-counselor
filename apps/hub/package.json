@@ -11,17 +11,18 @@
     "dev:local": "wrangler dev --env test"
   },
   "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
     "@open-counselor/core": "*",
     "agents": "^0.35.0",
-    "zod": "^4.6.7",
-    "@modelcontextprotocol/server": "2.4.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "wrangler": "^4.171.0",
+    "@cloudflare/vitest-plugin": "^1.10.3",
+    "@cloudflare/workers-types": "^4.20251201.0",
+    "@modelcontextprotocol/client": "2.4.0",
     "typescript": "^5.9.0",
     "vitest": "^4.1.0",
-    "@cloudflare/workers-types": "^4.20251201.0",
-    "@cloudflare/vitest-plugin": "^1.10.3",
-    "@modelcontextprotocol/client": "2.4.0"
+    "wrangler": "^4.171.0"
   }
 }
