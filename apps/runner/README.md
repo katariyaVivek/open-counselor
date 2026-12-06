@@ -1,18 +1,28 @@
 # Open Counselor runner
 
 Puts your subscriptions on councils. The runner drives the **official** CLIs
-(`codex` for ChatGPT, `gemini` for Gemini) on a machine where you've logged in,
-and connects *outbound* to your hub over a WebSocket. No open ports.
+(`codex` for ChatGPT) on an always-on machine and connects *outbound* to your
+hub over a WebSocket. No open ports.
 
-Setup guide for a free always-on server: [`docs/runner-oracle.md`](../../docs/runner-oracle.md).
+You don't configure it by hand: in the control panel, **Connections → Add a
+server** gives you one command to paste on the machine. After that, signing in
+and choosing models and efforts all happen in the panel. Step-by-step for a free
+Oracle Cloud server: [`docs/runner-oracle.md`](../../docs/runner-oracle.md).
 
-## How a turn runs
+## What it does
 
-1. The hub sends a turn (the case and instructions) for one counselor.
-2. The runner starts that CLI in a fresh, empty temp folder with the prompt on stdin:
-   - `codex exec --sandbox read-only --ephemeral --output-last-message <file> -`
-   - `gemini --approval-mode plan --output-format json --prompt "..."`
-3. It scrubs secrets from the answer, sends it back, and deletes the folder.
+- **Reports** each installed CLI to the hub: its version, whether it is signed
+  in, and its models with the reasoning efforts each supports (for Codex, from
+  the catalog Codex caches in `~/.codex/models_cache.json`). It re-checks every
+  10 minutes and right after a sign-in.
+- **Signs in from the panel.** When you tap *Sign in with ChatGPT*, the hub asks
+  the runner to start `codex login --device-auth`; the runner sends back the
+  sign-in link and one-time code, which the panel shows you. The hub only shows
+  links on OpenAI's own domains. The login itself stays on the machine.
+- **Answers turns.** Each turn names the CLI, model and effort. The runner
+  starts the CLI in a fresh, empty temp folder with the prompt on stdin:
+  `codex exec --sandbox read-only --ephemeral --model <m> --config model_reasoning_effort="<e>" --output-last-message <file> -`.
+  It scrubs secrets from the answer, sends it back and deletes the folder.
 
 Up to `OC_MAX_CONCURRENCY` turns run at once; each is killed after the hub's
 timeout (about 4.5 minutes).
@@ -21,39 +31,41 @@ timeout (about 4.5 minutes).
 
 - CLIs never see the runner's settings: every `OC_*` variable is removed from
   their environment.
-- Every string in the CLIs' login files (`~/.codex/auth.json`,
-  `~/.gemini/oauth_creds.json`, ...) and the runner token are scrubbed from
-  answers and errors before they leave the machine, so a prompt-injected case
-  can't exfiltrate a login even if it tricks a CLI into reading one.
-- The runner doesn't read or forward the CLIs' credentials for any other purpose.
+- Model and effort names are checked against a strict pattern on both the hub
+  and the runner before they become CLI arguments (no shell is involved).
+- Every string in the CLIs' login files (`~/.codex/auth.json`, ...) and the
+  runner token are scrubbed from answers and errors before they leave the
+  machine, so a prompt-injected case can't exfiltrate a login even if it tricks
+  a CLI into reading one.
 - The connection survives restarts: a watchdog reconnects with backoff when a
   connection attempt stalls or the hub goes silent.
 
 ## Settings (environment variables)
 
+The setup command writes these to `/etc/open-counselor/runner.env`.
+
 | Variable | Default | |
 |---|---|---|
 | `OC_HUB_URL` | required | e.g. `https://open-counselor-hub.<you>.workers.dev` |
-| `OC_RUNNER_TOKEN` | required | One of the tokens in the hub's `RUNNER_TOKENS` secret |
-| `OC_COUNSELORS` | `codex,gemini-cli` | Which CLIs to offer; missing ones are skipped |
-| `OC_MAX_CONCURRENCY` | `2` | Turns answered at the same time; set it to the number of Codex models so a council's turns don't queue |
-| `OC_CODEX_MODELS` | Codex default model | Comma-separated `model[:effort]`, most capable first, e.g. `gpt-6.2-astra:high,gpt-6.2-sol:medium,gpt-6-luna:low`. Each entry is its own counselor (id `gpt-6.2-astra-high`); the first leads the default council and writes the synthesis. Effort is passed as `model_reasoning_effort` |
+| `OC_RUNNER_TOKEN` | required | A token from the panel (Connections → Add a server), or one in the hub's `RUNNER_TOKENS` secret |
+| `OC_MAX_CONCURRENCY` | `3` | Turns answered at the same time |
+| `OC_CLIS` | `codex,gemini-cli` | Which CLIs to offer if installed |
 | `OC_CODEX_BIN` / `OC_GEMINI_BIN` | `codex` / `gemini` | CLI paths |
-| `OC_GEMINI_MODEL` | CLI default | Model override |
+| `OC_GEMINI_MODEL` | CLI default | Model for `gemini-cli` (only accounts that still have Gemini CLI access) |
 
 ## Develop
 
 ```sh
-npm test              # adapters, scrubbing, config (uses fake CLIs in test/fixtures)
+npm test              # drivers, sign-in, turns, scrubbing (uses fake CLIs in test/fixtures)
 npm run build         # dist/open-counselor-runner.mjs + release copy served by the hub
 ```
 
-Run locally against a dev hub with the fake CLIs:
+Run locally against a dev hub (`npm run dev:local` in `apps/hub`) with the fake
+Codex; sign in from the panel and it "logs in" after `FAKE_LOGIN_DELAY_MS`:
 
 ```sh
-OC_HUB_URL=http://localhost:8787 OC_RUNNER_TOKEN=<token> \
-OC_CODEX_BIN=$PWD/test/fixtures/fake-codex.mjs OC_GEMINI_BIN=$PWD/test/fixtures/fake-gemini.mjs \
-node dist/open-counselor-runner.mjs
+HOME=$(mktemp -d) FAKE_LOGIN_DELAY_MS=5000 OC_HUB_URL=http://localhost:8787 OC_RUNNER_TOKEN=<token> \
+OC_CLIS=codex OC_CODEX_BIN=$PWD/test/fixtures/fake-codex.mjs node dist/open-counselor-runner.mjs
 ```
 
 Claude Code is not offered yet: Anthropic's terms for automated use of consumer

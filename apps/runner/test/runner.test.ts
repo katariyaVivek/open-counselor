@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { messagesToPrompt } from "@open-counselor/core";
 import { describe, expect, it } from "vitest";
 import { childEnv, codexAdapter, detectVersion, geminiCliAdapter, runAdapter } from "../src/adapters.js";
-import { loadConfig, parseCodexModels, runnerSocketUrl } from "../src/config.js";
+import { loadConfig, runnerSocketUrl } from "../src/config.js";
+import { codexDriver, parseDeviceLogin, readCodexModels } from "../src/clis.js";
+import { Runner } from "../src/runner.js";
 import { loadSecrets, scrub } from "../src/secrets.js";
 
 const FAKE_CODEX = join(import.meta.dirname, "fixtures/fake-codex.mjs");
@@ -89,23 +91,9 @@ describe("config", () => {
   it("validates required settings and builds the socket url", () => {
     expect(() => loadConfig({})).toThrow(/OC_HUB_URL/);
     const c = loadConfig({ OC_HUB_URL: "https://hub.example.workers.dev/", OC_RUNNER_TOKEN: "0123456789abcdef0123" });
-    expect(c.counselors).toEqual(["codex", "gemini-cli"]);
+    expect(c.clis).toEqual(["codex", "gemini-cli"]);
+    expect(c.maxConcurrency).toBe(3);
     expect(runnerSocketUrl(c.hubUrl)).toBe("wss://hub.example.workers.dev/runner");
-  });
-
-  it("parses Codex model variants, most capable first", () => {
-    expect(parseCodexModels("gpt-6.2-astra:high, gpt-6.2-sol:medium,gpt-6.2-luna")).toEqual([
-      { id: "gpt-6.2-astra-high", model: "gpt-6.2-astra", effort: "high" },
-      { id: "gpt-6.2-sol-medium", model: "gpt-6.2-sol", effort: "medium" },
-      { id: "gpt-6.2-luna", model: "gpt-6.2-luna", effort: undefined },
-    ]);
-    expect(parseCodexModels("")).toEqual([]);
-    expect(() => parseCodexModels("gpt-6.2-sol:high:x")).toThrow(/bad entry/);
-    expect(() => parseCodexModels("gpt 6;rm -rf")).toThrow(/bad entry/);
-    expect(() => parseCodexModels("m:HIGH")).toThrow(/bad entry/);
-    expect(() => parseCodexModels("m:low,m:low")).toThrow(/twice/);
-    const c = loadConfig({ OC_HUB_URL: "https://h.example", OC_RUNNER_TOKEN: "0123456789abcdef0123", OC_CODEX_MODEL: "gpt-6.2-sol" });
-    expect(c.codexModels).toEqual([{ id: "gpt-6.2-sol", model: "gpt-6.2-sol", effort: undefined }]);
   });
 
   it("flattens chat messages into a CLI prompt", () => {
@@ -114,5 +102,168 @@ describe("config", () => {
       { role: "user", content: "case" },
     ]);
     expect(p).toBe("<instructions>\nrules\n</instructions>\n\ncase");
+  });
+});
+
+async function withHome<T>(fn: (home: string) => Promise<T>): Promise<T> {
+  const home = await mkdtemp(join(tmpdir(), "oc-home-"));
+  const old = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    return await fn(home);
+  } finally {
+    process.env.HOME = old;
+  }
+}
+
+describe("codex driver", () => {
+  it("reads the model catalog: listed models only, by priority, with efforts", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "oc-cache-"));
+    expect(await readCodexModels(dir)).toBeNull();
+    await writeFile(
+      join(dir, "models_cache.json"),
+      JSON.stringify({
+        models: [
+          { slug: "b", display_name: "B", visibility: "list", priority: 9, supported_reasoning_levels: [] },
+          { slug: "hidden", visibility: "hide", priority: 1 },
+          { slug: "a", display_name: "A", visibility: "list", priority: 2, default_reasoning_level: "low", supported_reasoning_levels: [{ effort: "low" }, { effort: "xhigh" }] },
+        ],
+      }),
+    );
+    expect(await readCodexModels(dir)).toEqual([
+      { slug: "a", name: "A", description: undefined, efforts: ["low", "xhigh"], defaultEffort: "low" },
+      { slug: "b", name: "B", description: undefined, efforts: [], defaultEffort: undefined },
+    ]);
+  });
+
+  it("finds the device-login link and code, ignoring terminal colors", () => {
+    expect(parseDeviceLogin("Open \x1b[36mhttps://auth.openai.com/codex/device\x1b[0m\nEnter code: \x1b[1mABCD-12345\x1b[0m")).toEqual({
+      url: "https://auth.openai.com/codex/device",
+      code: "ABCD-12345",
+    });
+    expect(parseDeviceLogin("nothing yet")).toEqual({ url: undefined, code: undefined });
+  });
+
+  it("reports not logged in, signs in by device code, then lists models", async () => {
+    await withHome(async (home) => {
+      const driver = codexDriver(FAKE_CODEX, join(home, ".codex"));
+      expect(await driver.inspect()).toEqual({ cli: "codex", version: "codex-cli 9.9.9-fake", loggedIn: false, models: [] });
+      const updates: unknown[] = [];
+      await driver.login!((u) => updates.push(u));
+      expect(updates).toEqual([{ state: "pending", url: "https://auth.openai.com/codex/device", code: "ABCD-12345" }, { state: "done" }]);
+      const info = await driver.inspect(); // logged in; warms up the catalog
+      expect(info?.loggedIn).toBe(true);
+      expect(info?.models.map((m) => m.slug)).toEqual(["fake-big", "fake-small"]);
+      expect(info?.models[0]).toMatchObject({ efforts: ["low", "medium", "high", "max"], defaultEffort: "medium" });
+    });
+  });
+
+  it("reports a failed sign-in", async () => {
+    await withHome(async (home) => {
+      process.env.FAKE_LOGIN_FAIL = "1";
+      try {
+        const updates: Array<{ state: string; message?: string }> = [];
+        await codexDriver(FAKE_CODEX, join(home, ".codex")).login!((u) => updates.push(u));
+        expect(updates.at(-1)?.state).toBe("failed");
+        expect(updates.at(-1)?.message).toMatch(/device code expired/);
+      } finally {
+        delete process.env.FAKE_LOGIN_FAIL;
+      }
+    });
+  });
+});
+
+/** A stand-in for the hub end of the runner's WebSocket. */
+class FakeSocket {
+  static last: FakeSocket | null = null;
+  static OPEN = 1;
+  readyState = 0;
+  sent: Array<Record<string, unknown>> = [];
+  private listeners = new Map<string, Array<(e: unknown) => void>>();
+  constructor(public url: string) {
+    FakeSocket.last = this;
+    setTimeout(() => {
+      this.readyState = 1;
+      this.emit("open", {});
+    }, 0);
+  }
+  addEventListener(type: string, fn: (e: unknown) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
+  }
+  send(data: string) {
+    this.sent.push(JSON.parse(data));
+  }
+  close() {
+    this.readyState = 3;
+  }
+  emit(type: string, e: unknown) {
+    for (const fn of this.listeners.get(type) ?? []) fn(e);
+  }
+  hub(msg: unknown) {
+    this.emit("message", { data: JSON.stringify(msg) });
+  }
+  async waitFor(pred: (m: Record<string, unknown>) => boolean, ms = 10_000) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const m = this.sent.find(pred);
+      if (m) return m;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error(`timed out; sent: ${JSON.stringify(this.sent)}`);
+  }
+}
+
+describe("runner", () => {
+  it("reports its CLIs, answers turns with the requested model and effort, and signs in from the hub", async () => {
+    await withHome(async (home) => {
+      const realWs = globalThis.WebSocket;
+      (globalThis as { WebSocket: unknown }).WebSocket = FakeSocket;
+      const runner = new Runner({
+        socketUrl: "wss://hub.example/runner",
+        token: "runner-token-0123456789",
+        drivers: [codexDriver(FAKE_CODEX, join(home, ".codex"))],
+        maxConcurrency: 2,
+        log: () => {},
+      });
+      try {
+        await runner.refresh();
+        runner.start();
+        await new Promise((r) => setTimeout(r, 10));
+        const ws = FakeSocket.last!;
+        const hello = await ws.waitFor((m) => m.type === "hello");
+        expect(hello).toMatchObject({ protocol: 2, clis: [{ cli: "codex", loggedIn: false, models: [] }] });
+        ws.hub({ type: "welcome", runner: "test-vm" });
+
+        // A turn before sign-in fails clearly.
+        ws.hub({ type: "turn", turnId: "t-1", cli: "codex", messages: [{ role: "user", content: "hi" }], timeoutMs: 10_000 });
+        expect(await ws.waitFor((m) => m.turnId === "t-1")).toMatchObject({ ok: false, error: expect.stringMatching(/not logged in/) });
+
+        // Sign in from the panel.
+        ws.hub({ type: "login", loginId: "L1", cli: "codex" });
+        expect(await ws.waitFor((m) => m.type === "login_update" && m.state === "pending")).toMatchObject({
+          url: "https://auth.openai.com/codex/device",
+          code: "ABCD-12345",
+        });
+        await ws.waitFor((m) => m.type === "login_update" && m.state === "done");
+        const status = await ws.waitFor((m) => m.type === "status");
+        expect(status).toMatchObject({ clis: [{ cli: "codex", loggedIn: true }] });
+        const doneAt = ws.sent.findIndex((m) => m.type === "login_update" && m.state === "done");
+        expect(ws.sent.findIndex((m) => m.type === "status")).toBeLessThan(doneAt); // hub learns the models first
+
+        // Turns pass model and effort to the CLI; bad names never reach it.
+        ws.hub({ type: "turn", turnId: "t-2", cli: "codex", model: "fake-big", effort: "high", messages: [{ role: "user", content: "hi" }], timeoutMs: 10_000 });
+        expect(await ws.waitFor((m) => m.turnId === "t-2")).toMatchObject({
+          ok: true,
+          reply: { text: expect.stringContaining('model=fake-big config=model_reasoning_effort="high"'), model: "fake-big · high (codex-cli 9.9.9-fake)" },
+        });
+        ws.hub({ type: "turn", turnId: "t-3", cli: "codex", model: "x; rm -rf /", messages: [{ role: "user", content: "hi" }], timeoutMs: 10_000 });
+        expect(await ws.waitFor((m) => m.turnId === "t-3")).toMatchObject({ ok: false, error: "invalid model name" });
+        ws.hub({ type: "turn", turnId: "t-4", cli: "gemini-cli", messages: [{ role: "user", content: "hi" }], timeoutMs: 10_000 });
+        expect(await ws.waitFor((m) => m.turnId === "t-4")).toMatchObject({ ok: false, error: expect.stringMatching(/does not have gemini-cli/) });
+      } finally {
+        runner.stop();
+        (globalThis as { WebSocket: unknown }).WebSocket = realWs;
+      }
+    });
   });
 });

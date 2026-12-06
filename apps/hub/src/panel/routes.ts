@@ -5,6 +5,7 @@ import { getSessionSummary, listTurns } from "../ledger.js";
 import { formatTokens, html, markdown, page, timeAgo, type Raw } from "./html.js";
 import { counselorStats, listSessions, sessionExtras, statusFromEvent, totals } from "./queries.js";
 import { checkLoginToken, clearCookie, hasValidSession, issueCookie, panelConfigured } from "./session-cookie.js";
+import { handleSettings } from "./settings.js";
 
 const PAGE_SIZE = 30;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -12,7 +13,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const redirect = (location: string, headers: Record<string, string> = {}) =>
   new Response(null, { status: 303, headers: { location, "cache-control": "no-store", ...headers } });
 
-/** Control panel: owner-only, read-only views of the ledger. */
+/** Control panel: owner-only. Read-only views of the ledger, plus settings (council, connections). */
 export async function handlePanel(request: Request, env: HubEnv): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/panel";
@@ -51,6 +52,8 @@ export async function handlePanel(request: Request, env: HubEnv): Promise<Respon
   }
 
   if (!(await hasValidSession(request, token))) return redirect("/panel/login");
+  const settings = await handleSettings(request, env, url, path);
+  if (settings) return settings;
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
 
   if (path === "/panel") return sessionsPage(env, url);
@@ -224,8 +227,8 @@ async function counselorsPage(env: HubEnv): Promise<Response> {
   return page(
     "Counselors",
     html`
-      <h1>Counselors</h1>
-      <p class="muted">Who has sat on councils, how often they answered or failed, and the tokens they used. Workers AI and Gemini free tiers bill nothing up to their daily limits.</p>
+      <h1>Usage stats</h1>
+      <p class="muted">Who has sat on councils, how often they answered or failed, and the tokens they used. To change who sits, go to <a href="/panel/council">Council</a>.</p>
       ${stats.map(
         (s) => html`<div class="card">
           <div class="turn-head">
@@ -255,6 +258,6 @@ async function counselorsPage(env: HubEnv): Promise<Response> {
           : html`<p class="muted">No counselors are configured.</p>`}
       </div>
     `,
-    { nav: "counselors" },
+    { nav: "council" },
   );
 }

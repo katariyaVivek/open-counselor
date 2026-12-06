@@ -17,6 +17,7 @@ export default defineConfig(async () => {
             PANEL_TOKEN: TEST_PANEL_TOKEN,
             RUNNER_TOKENS: JSON.stringify({ [TEST_RUNNER_TOKEN]: "test-runner" }),
             RUNNER_WAIT_MS: "500",
+            KEYS_SECRET: "test-keys-secret-0123456789abcdef0123456789",
           },
         },
       }),

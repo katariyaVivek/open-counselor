@@ -1,53 +1,32 @@
-import { codexAdapter, detectVersion, geminiCliAdapter, type Adapter } from "./adapters.js";
+import { codexDriver, geminiCliDriver, type CliDriver } from "./clis.js";
 import { loadConfig, runnerSocketUrl } from "./config.js";
-import { Runner, type ReadyAdapter } from "./runner.js";
+import { Runner } from "./runner.js";
 
 async function main() {
   const config = loadConfig();
-  const ready: ReadyAdapter[] = [];
-  const versions = new Map<string, string | null>();
-  const versionOf = async (bin: string) => {
-    if (!versions.has(bin)) versions.set(bin, await detectVersion(bin));
-    return versions.get(bin)!;
+  const known: Record<string, () => CliDriver> = {
+    codex: () => codexDriver(config.codexBin),
+    "gemini-cli": () => geminiCliDriver(config.geminiBin, config.geminiModel),
   };
-
-  for (const name of config.counselors) {
-    let entries: { adapter: Adapter; label?: string }[];
-    if (name === "codex") {
-      entries = config.codexModels.length
-        ? config.codexModels.map((v) => ({
-            adapter: codexAdapter(config.codexBin, v.model, v.effort, v.id),
-            label: v.effort ? `${v.model} · ${v.effort}` : v.model,
-          }))
-        : [{ adapter: codexAdapter(config.codexBin) }];
-    } else if (name === "gemini-cli") {
-      entries = [{ adapter: geminiCliAdapter(config.geminiBin, config.geminiModel), label: config.geminiModel }];
-    } else {
-      console.warn(`unknown counselor "${name}" (known: codex, gemini-cli); skipping`);
-      continue;
-    }
-    const version = await versionOf(entries[0].adapter.bin);
-    if (!version) {
-      console.warn(`${name}: "${entries[0].adapter.bin}" is not installed or not on PATH; skipping`);
-      continue;
-    }
-    console.log(`${name}: ${version}`);
-    // "codex-cli 0.174.0" already names the tool; a bare "0.72.0" doesn't.
-    const tool = version.toLowerCase().includes(name.split("-")[0]) ? version : `${name} ${version}`;
-    for (const { adapter, label } of entries) {
-      const model = label ? `${label} (${tool})` : tool;
-      ready.push({ adapter, info: { id: adapter.id, model: model.slice(0, 100) } });
-      console.log(`  counselor ${adapter.id}: ${model}`);
-    }
+  const drivers: CliDriver[] = [];
+  for (const name of config.clis) {
+    if (known[name]) drivers.push(known[name]());
+    else console.warn(`unknown CLI "${name}" (known: ${Object.keys(known).join(", ")}); skipping`);
   }
-  if (!ready.length) throw new Error("no counselor CLIs are available on this machine");
 
   const runner = new Runner({
     socketUrl: runnerSocketUrl(config.hubUrl),
     token: config.token,
-    adapters: ready,
+    drivers,
     maxConcurrency: config.maxConcurrency,
   });
+  await runner.refresh();
+  for (const c of runner.report) {
+    const login = c.loggedIn === false ? "not logged in (sign in from the panel: Connections)" : c.loggedIn ? "logged in" : "login unknown";
+    console.log(`${c.cli}: ${c.version}, ${login}, ${c.models.length} models${c.models.length ? `: ${c.models.map((m) => m.slug).join(", ")}` : ""}`);
+  }
+  if (!runner.report.length) console.warn("no supported CLI is installed yet; connecting anyway so the panel can show this runner");
+
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.on(sig, () => {
       runner.stop();

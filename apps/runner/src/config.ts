@@ -3,11 +3,10 @@
 export interface RunnerConfig {
   hubUrl: string;
   token: string;
-  counselors: string[];
+  /** Which CLIs to offer if installed. */
+  clis: string[];
   maxConcurrency: number;
   codexBin: string;
-  /** One counselor per entry; empty means a single counselor on Codex's default model. */
-  codexModels: CodexVariant[];
   geminiBin: string;
   geminiModel?: string;
 }
@@ -20,42 +19,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   return {
     hubUrl,
     token,
-    counselors: (env.OC_COUNSELORS ?? "codex,gemini-cli").split(",").map((s) => s.trim()).filter(Boolean),
-    maxConcurrency: Math.max(1, Number(env.OC_MAX_CONCURRENCY ?? 2) || 2),
+    clis: (env.OC_CLIS ?? env.OC_COUNSELORS ?? "codex,gemini-cli").split(",").map((s) => s.trim()).filter(Boolean),
+    maxConcurrency: Math.max(1, Number(env.OC_MAX_CONCURRENCY ?? 3) || 3),
     codexBin: env.OC_CODEX_BIN ?? "codex",
-    codexModels: parseCodexModels(env.OC_CODEX_MODELS ?? env.OC_CODEX_MODEL ?? ""),
     geminiBin: env.OC_GEMINI_BIN ?? "gemini",
     geminiModel: env.OC_GEMINI_MODEL || undefined,
   };
-}
-
-export interface CodexVariant {
-  /** Counselor id shown on councils, e.g. "gpt-6.2-astra-high". */
-  id: string;
-  model: string;
-  effort?: string;
-}
-
-const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/;
-const EFFORT_RE = /^[a-z]{1,16}$/;
-
-/**
- * Parses OC_CODEX_MODELS: comma-separated `model[:effort]`, most capable first,
- * e.g. "gpt-6.2-astra:high,gpt-6.2-sol:medium,gpt-6-luna:low". The first
- * entry leads the hub's default council and writes its synthesis.
- */
-export function parseCodexModels(raw: string): CodexVariant[] {
-  const out: CodexVariant[] = [];
-  for (const entry of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
-    const [model, effort, ...rest] = entry.split(":").map((s) => s.trim());
-    if (rest.length || !MODEL_RE.test(model) || (effort !== undefined && !EFFORT_RE.test(effort))) {
-      throw new Error(`OC_CODEX_MODELS: bad entry "${entry}" (expected model or model:effort, e.g. gpt-6.2-sol:medium)`);
-    }
-    const id = (effort ? `${model}-${effort}` : model).toLowerCase().replace(/[^a-z0-9._-]/g, "-").slice(0, 41);
-    if (out.some((v) => v.id === id)) throw new Error(`OC_CODEX_MODELS: "${entry}" is listed twice`);
-    out.push({ id, model, effort });
-  }
-  return out;
 }
 
 /** wss://host/runner from https://host */

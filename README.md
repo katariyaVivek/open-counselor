@@ -230,11 +230,13 @@ Counselor-side:
 
 ## Status
 
-- **M1 hub: deployed on Cloudflare (free plan) and verified with live councils.** See [`apps/hub`](apps/hub/README.md).
-- **M2 control panel: built** at `/panel` on the hub.
-- **M3 runner: live.** A runner on a free Oracle server puts ChatGPT (Codex) on councils;
-  see [`docs/runner-oracle.md`](docs/runner-oracle.md). Gemini CLI was retired for consumer
-  accounts in June 2026, so Gemini joins through the hub's Gemini API adapter instead.
+- **M1 hub: deployed on Cloudflare (free plan).** See [`apps/hub`](apps/hub/README.md).
+- **M2 control panel: deployed** at `/panel` on the hub.
+- **M3 runner: live.** A free Oracle server puts ChatGPT (Codex) models on councils.
+- **Panel-managed councils:** sign in to subscriptions, add API keys, pick
+  models and reasoning efforts, order the default council and add servers, all
+  from the panel. Servers are set up with one pasted command
+  ([`docs/runner-oracle.md`](docs/runner-oracle.md)).
 - Next: M4 (Claude runner after a terms check, follow-ups, decisions, search).
   Full plan in [`docs/PLAN-v0.md`](docs/PLAN-v0.md).
 

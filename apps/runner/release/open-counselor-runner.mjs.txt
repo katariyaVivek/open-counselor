@@ -1,3 +1,9 @@
+// src/clis.ts
+import { spawn as spawn2 } from "node:child_process";
+import { mkdtemp as mkdtemp2, readFile as readFile2, rm as rm2 } from "node:fs/promises";
+import { homedir, tmpdir as tmpdir2 } from "node:os";
+import { join as join2 } from "node:path";
+
 // src/adapters.ts
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -117,6 +123,130 @@ async function detectVersion(bin) {
   }
 }
 
+// src/clis.ts
+var LOGIN_TIMEOUT_MS = 15 * 6e4;
+var ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
+async function readCodexModels(codexHome) {
+  let raw;
+  try {
+    raw = await readFile2(join2(codexHome, "models_cache.json"), "utf8");
+  } catch {
+    return null;
+  }
+  try {
+    const data = JSON.parse(raw);
+    const list = Array.isArray(data.models) ? data.models : [];
+    return list.filter((m) => typeof m?.slug === "string" && (m.visibility === void 0 || m.visibility === "list")).sort((a, b) => (Number(a.priority) || 999) - (Number(b.priority) || 999)).map((m) => {
+      const efforts = Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels.map((l) => String(l?.effort ?? "")).filter(Boolean) : [];
+      const def = typeof m.default_reasoning_level === "string" ? m.default_reasoning_level : void 0;
+      return {
+        slug: String(m.slug),
+        name: typeof m.display_name === "string" ? m.display_name : String(m.slug),
+        description: typeof m.description === "string" ? m.description : void 0,
+        efforts,
+        defaultEffort: def && efforts.includes(def) ? def : void 0
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+function parseDeviceLogin(output) {
+  const text = output.replace(ANSI, "");
+  const url = text.match(/https:\/\/[^\s"'<>)]+/)?.[0];
+  const code = text.match(/\b([A-Z0-9]{4,5}-[A-Z0-9]{4,6})\b/)?.[1];
+  return { url, code };
+}
+function codexDriver(bin = "codex", codexHome = process.env.CODEX_HOME || join2(homedir(), ".codex")) {
+  let warmedUp = false;
+  const loggedIn = async () => {
+    try {
+      const res = await exec(bin, ["login", "status"], { input: "", cwd: tmpdir2(), timeoutMs: 2e4, env: childEnv() });
+      return res.code === 0;
+    } catch {
+      return false;
+    }
+  };
+  return {
+    cli: "codex",
+    bin,
+    adapter: (model, effort) => codexAdapter(bin, model, effort),
+    async inspect() {
+      const version = await detectVersion(bin);
+      if (!version) return null;
+      const ok = await loggedIn();
+      let models = await readCodexModels(codexHome);
+      if (ok && !models && !warmedUp) {
+        warmedUp = true;
+        const dir = await mkdtemp2(join2(tmpdir2(), "oc-warmup-"));
+        try {
+          await exec(bin, ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "-"], {
+            input: "Reply with one word: ok",
+            cwd: dir,
+            timeoutMs: 12e4,
+            env: childEnv()
+          });
+        } catch {
+        } finally {
+          await rm2(dir, { recursive: true, force: true });
+        }
+        models = await readCodexModels(codexHome);
+      }
+      return { cli: "codex", version, loggedIn: ok, models: models ?? [] };
+    },
+    login(onUpdate) {
+      return new Promise((resolve) => {
+        let output = "";
+        let reported = false;
+        let finished = false;
+        const child = spawn2(bin, ["login", "--device-auth"], { cwd: tmpdir2(), env: childEnv(), stdio: ["ignore", "pipe", "pipe"] });
+        const finish = (u) => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          onUpdate(u);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          child.kill("SIGTERM");
+          finish({ state: "failed", message: "The sign-in wasn't completed within 15 minutes." });
+        }, LOGIN_TIMEOUT_MS);
+        const onData = (chunk) => {
+          if (output.length < 64e3) output += chunk.toString("utf8");
+          const { url, code } = parseDeviceLogin(output);
+          if (!reported && url && code) {
+            reported = true;
+            onUpdate({ state: "pending", url, code });
+          }
+        };
+        child.stdout.on("data", onData);
+        child.stderr.on("data", onData);
+        child.on("error", (err) => finish({ state: "failed", message: err.message }));
+        child.on("close", (code) => {
+          if (code === 0) finish({ state: "done" });
+          else {
+            const tail = output.replace(ANSI, "").trim().split("\n").slice(-3).join(" ").slice(-300);
+            finish({ state: "failed", message: `codex login exited with code ${code}${tail ? `: ${tail}` : ""}` });
+          }
+        });
+      });
+    }
+  };
+}
+function geminiCliDriver(bin = "gemini", model) {
+  return {
+    cli: "gemini-cli",
+    bin,
+    adapter: (m) => geminiCliAdapter(bin, m ?? model),
+    async inspect() {
+      const version = await detectVersion(bin);
+      if (!version) return null;
+      const models = model ? [{ slug: model, name: model, efforts: [] }] : [];
+      return { cli: "gemini-cli", version, loggedIn: null, models };
+    }
+  };
+}
+
 // src/config.ts
 function loadConfig(env = process.env) {
   const hubUrl = (env.OC_HUB_URL ?? "").replace(/\/+$/, "");
@@ -126,35 +256,21 @@ function loadConfig(env = process.env) {
   return {
     hubUrl,
     token,
-    counselors: (env.OC_COUNSELORS ?? "codex,gemini-cli").split(",").map((s) => s.trim()).filter(Boolean),
-    maxConcurrency: Math.max(1, Number(env.OC_MAX_CONCURRENCY ?? 2) || 2),
+    clis: (env.OC_CLIS ?? env.OC_COUNSELORS ?? "codex,gemini-cli").split(",").map((s) => s.trim()).filter(Boolean),
+    maxConcurrency: Math.max(1, Number(env.OC_MAX_CONCURRENCY ?? 3) || 3),
     codexBin: env.OC_CODEX_BIN ?? "codex",
-    codexModels: parseCodexModels(env.OC_CODEX_MODELS ?? env.OC_CODEX_MODEL ?? ""),
     geminiBin: env.OC_GEMINI_BIN ?? "gemini",
     geminiModel: env.OC_GEMINI_MODEL || void 0
   };
-}
-var MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/;
-var EFFORT_RE = /^[a-z]{1,16}$/;
-function parseCodexModels(raw) {
-  const out = [];
-  for (const entry of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
-    const [model, effort, ...rest] = entry.split(":").map((s) => s.trim());
-    if (rest.length || !MODEL_RE.test(model) || effort !== void 0 && !EFFORT_RE.test(effort)) {
-      throw new Error(`OC_CODEX_MODELS: bad entry "${entry}" (expected model or model:effort, e.g. gpt-6.2-sol:medium)`);
-    }
-    const id = (effort ? `${model}-${effort}` : model).toLowerCase().replace(/[^a-z0-9._-]/g, "-").slice(0, 41);
-    if (out.some((v) => v.id === id)) throw new Error(`OC_CODEX_MODELS: "${entry}" is listed twice`);
-    out.push({ id, model, effort });
-  }
-  return out;
 }
 function runnerSocketUrl(hubUrl) {
   return `${hubUrl.replace(/^http/, "ws")}/runner`;
 }
 
 // ../../packages/core/src/runner-protocol.ts
-var RUNNER_PROTOCOL_VERSION = 1;
+var RUNNER_PROTOCOL_VERSION = 2;
+var MODEL_SLUG = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,80}$/;
+var EFFORT_NAME = /^[a-z][a-z0-9_-]{0,15}$/;
 function messagesToPrompt(messages) {
   return messages.map((m) => m.role === "system" ? `<instructions>
 ${m.content}
@@ -164,9 +280,9 @@ ${m.content}
 }
 
 // src/secrets.ts
-import { readFile as readFile2 } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join as join2 } from "node:path";
+import { readFile as readFile3 } from "node:fs/promises";
+import { homedir as homedir2 } from "node:os";
+import { join as join3 } from "node:path";
 var DEFAULT_CREDENTIAL_FILES = [
   ".codex/auth.json",
   ".gemini/oauth_creds.json",
@@ -184,11 +300,11 @@ function collectStrings(value, out) {
     for (const v of Object.values(value)) collectStrings(v, out);
   }
 }
-async function loadSecrets(extra = [], files = DEFAULT_CREDENTIAL_FILES, home = homedir()) {
+async function loadSecrets(extra = [], files = DEFAULT_CREDENTIAL_FILES, home = homedir2()) {
   const found = new Set(extra.filter((s) => s && s.length >= MIN_SECRET_LENGTH));
   for (const rel of files) {
     try {
-      const text = await readFile2(join2(home, rel), "utf8");
+      const text = await readFile3(join3(home, rel), "utf8");
       try {
         collectStrings(JSON.parse(text), found);
       } catch {
@@ -206,7 +322,8 @@ function scrub(text, secrets) {
 }
 
 // src/runner.ts
-var RUNNER_VERSION = "0.1.0";
+var RUNNER_VERSION = "0.2.0";
+var REFRESH_MS = 10 * 6e4;
 var PING_MS = 25e3;
 var MAX_BACKOFF_MS = 6e4;
 var CONNECT_TIMEOUT_MS = 15e3;
@@ -230,11 +347,32 @@ var Runner = class {
   attemptStarted = 0;
   lastHeard = 0;
   reconnectAt = null;
+  clis = [];
+  refreshTimer = null;
+  refreshing = null;
+  loginsRunning = /* @__PURE__ */ new Set();
   log(msg) {
     (this.opts.log ?? ((m) => console.log(`${(/* @__PURE__ */ new Date()).toISOString()} ${m}`)))(msg);
   }
+  /** Checks every CLI once; call before start() so the first hello is complete. */
+  async refresh() {
+    if (this.refreshing) return this.refreshing;
+    this.refreshing = (async () => {
+      const results = await Promise.all(this.opts.drivers.map((d) => d.inspect().catch(() => null)));
+      const clis = results.filter((c) => c !== null);
+      const changed = JSON.stringify(clis) !== JSON.stringify(this.clis);
+      this.clis = clis;
+      if (changed && this.welcomed) this.send({ type: "status", clis });
+    })().finally(() => this.refreshing = null);
+    return this.refreshing;
+  }
+  /** What the runner currently reports, for logs and tests. */
+  get report() {
+    return this.clis;
+  }
   start() {
     this.stopped = false;
+    this.refreshTimer = setInterval(() => void this.refresh(), REFRESH_MS);
     this.watchdog = setInterval(() => this.check(), WATCHDOG_MS);
     this.connect();
   }
@@ -242,6 +380,7 @@ var Runner = class {
     this.stopped = true;
     if (this.pingTimer) clearInterval(this.pingTimer);
     if (this.watchdog) clearInterval(this.watchdog);
+    if (this.refreshTimer) clearInterval(this.refreshTimer);
     this.ws?.close(1e3, "runner stopping");
   }
   check() {
@@ -294,7 +433,7 @@ var Runner = class {
         protocol: RUNNER_PROTOCOL_VERSION,
         token: this.opts.token,
         version: RUNNER_VERSION,
-        counselors: this.opts.adapters.map((a) => a.info)
+        clis: this.clis
       };
       ws.send(JSON.stringify(hello));
       this.pingTimer = setInterval(() => this.send({ type: "ping" }), PING_MS);
@@ -311,10 +450,15 @@ var Runner = class {
       if (msg.type === "welcome") {
         this.welcomed = true;
         this.backoff = 1e3;
-        this.log(`connected as "${msg.runner}", serving: ${msg.accepted.join(", ") || "nothing"}`);
+        const summary = this.clis.map((c) => `${c.cli} (${c.loggedIn === false ? "not logged in" : `${c.models.length} models`})`).join(", ");
+        this.log(`connected as "${msg.runner}", offering: ${summary || "nothing"}`);
       } else if (msg.type === "turn") {
         this.queue.push(msg);
         this.drain();
+      } else if (msg.type === "login") {
+        void this.login(msg);
+      } else if (msg.type === "refresh") {
+        void this.refresh();
       }
     });
     ws.addEventListener("close", (event) => {
@@ -343,16 +487,56 @@ var Runner = class {
       });
     }
   }
+  async login(msg) {
+    const driver = this.opts.drivers.find((d) => d.cli === msg.cli);
+    const update = (u) => this.send({ type: "login_update", loginId: msg.loginId, ...u });
+    if (!driver?.login) {
+      update({ state: "failed", message: `${msg.cli} can't be signed in to from the panel on this runner.` });
+      return;
+    }
+    if (this.loginsRunning.has(msg.cli)) {
+      update({ state: "failed", message: `A ${msg.cli} sign-in is already in progress on this runner.` });
+      return;
+    }
+    this.loginsRunning.add(msg.cli);
+    this.log(`${msg.cli}: sign-in requested from the panel`);
+    update({ state: "starting" });
+    let failed = false;
+    try {
+      await driver.login((u) => {
+        if (u.state === "done") this.log(`${msg.cli}: signed in`);
+        if (u.state === "failed") {
+          failed = true;
+          this.log(`${msg.cli}: sign-in failed: ${u.message ?? ""}`);
+        }
+        if (u.state !== "done") update(u);
+      });
+      await this.refresh();
+      if (this.clis.find((c) => c.cli === msg.cli)?.loggedIn) {
+        this.send({ type: "status", clis: this.clis });
+        update({ state: "done" });
+      } else if (!failed) {
+        update({ state: "failed", message: `${msg.cli} still reports it is not logged in.` });
+      }
+    } finally {
+      this.loginsRunning.delete(msg.cli);
+    }
+  }
   async handle(turn) {
-    const ready = this.opts.adapters.find((a) => a.info.id === turn.counselorId);
+    const driver = this.opts.drivers.find((d) => d.cli === turn.cli);
+    const info = this.clis.find((c) => c.cli === turn.cli);
     const started = Date.now();
     const secrets = await loadSecrets([this.opts.token]);
+    const label = `${turn.model ?? "default model"}${turn.effort ? ` \xB7 ${turn.effort}` : ""}`;
     try {
-      if (!ready) throw new Error(`this runner does not serve ${turn.counselorId}`);
-      this.log(`turn ${turn.turnId.slice(0, 8)} -> ${turn.counselorId}`);
+      if (!driver || !info) throw new Error(`this runner does not have ${turn.cli}`);
+      if (info.loggedIn === false) throw new Error(`${turn.cli} is not logged in on this runner; sign in from the panel (Connections)`);
+      if (turn.model !== void 0 && !MODEL_SLUG.test(turn.model)) throw new Error("invalid model name");
+      if (turn.effort !== void 0 && !EFFORT_NAME.test(turn.effort)) throw new Error("invalid reasoning effort");
+      this.log(`turn ${turn.turnId.slice(0, 8)} -> ${turn.cli} ${label}`);
       const run = this.opts.run ?? runAdapter;
-      const text = await run(ready.adapter, messagesToPrompt(turn.messages), turn.timeoutMs);
-      this.send({ type: "result", turnId: turn.turnId, ok: true, reply: { text: scrub(text, secrets), model: ready.info.model } });
+      const text = await run(driver.adapter(turn.model, turn.effort), messagesToPrompt(turn.messages), turn.timeoutMs);
+      this.send({ type: "result", turnId: turn.turnId, ok: true, reply: { text: scrub(text, secrets), model: `${label} (${info.version})` } });
       this.log(`turn ${turn.turnId.slice(0, 8)} answered in ${Math.round((Date.now() - started) / 1e3)}s`);
     } catch (err) {
       const error = scrub(err instanceof Error ? err.message : String(err), secrets);
@@ -365,45 +549,27 @@ var Runner = class {
 // src/main.ts
 async function main() {
   const config = loadConfig();
-  const ready = [];
-  const versions = /* @__PURE__ */ new Map();
-  const versionOf = async (bin) => {
-    if (!versions.has(bin)) versions.set(bin, await detectVersion(bin));
-    return versions.get(bin);
+  const known = {
+    codex: () => codexDriver(config.codexBin),
+    "gemini-cli": () => geminiCliDriver(config.geminiBin, config.geminiModel)
   };
-  for (const name of config.counselors) {
-    let entries;
-    if (name === "codex") {
-      entries = config.codexModels.length ? config.codexModels.map((v) => ({
-        adapter: codexAdapter(config.codexBin, v.model, v.effort, v.id),
-        label: v.effort ? `${v.model} \xB7 ${v.effort}` : v.model
-      })) : [{ adapter: codexAdapter(config.codexBin) }];
-    } else if (name === "gemini-cli") {
-      entries = [{ adapter: geminiCliAdapter(config.geminiBin, config.geminiModel), label: config.geminiModel }];
-    } else {
-      console.warn(`unknown counselor "${name}" (known: codex, gemini-cli); skipping`);
-      continue;
-    }
-    const version = await versionOf(entries[0].adapter.bin);
-    if (!version) {
-      console.warn(`${name}: "${entries[0].adapter.bin}" is not installed or not on PATH; skipping`);
-      continue;
-    }
-    console.log(`${name}: ${version}`);
-    const tool = version.toLowerCase().includes(name.split("-")[0]) ? version : `${name} ${version}`;
-    for (const { adapter, label } of entries) {
-      const model = label ? `${label} (${tool})` : tool;
-      ready.push({ adapter, info: { id: adapter.id, model: model.slice(0, 100) } });
-      console.log(`  counselor ${adapter.id}: ${model}`);
-    }
+  const drivers = [];
+  for (const name of config.clis) {
+    if (known[name]) drivers.push(known[name]());
+    else console.warn(`unknown CLI "${name}" (known: ${Object.keys(known).join(", ")}); skipping`);
   }
-  if (!ready.length) throw new Error("no counselor CLIs are available on this machine");
   const runner = new Runner({
     socketUrl: runnerSocketUrl(config.hubUrl),
     token: config.token,
-    adapters: ready,
+    drivers,
     maxConcurrency: config.maxConcurrency
   });
+  await runner.refresh();
+  for (const c of runner.report) {
+    const login = c.loggedIn === false ? "not logged in (sign in from the panel: Connections)" : c.loggedIn ? "logged in" : "login unknown";
+    console.log(`${c.cli}: ${c.version}, ${login}, ${c.models.length} models${c.models.length ? `: ${c.models.map((m) => m.slug).join(", ")}` : ""}`);
+  }
+  if (!runner.report.length) console.warn("no supported CLI is installed yet; connecting anyway so the panel can show this runner");
   for (const sig of ["SIGINT", "SIGTERM"]) {
     process.on(sig, () => {
       runner.stop();

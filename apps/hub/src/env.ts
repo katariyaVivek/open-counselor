@@ -13,6 +13,8 @@ export interface HubEnv extends Omit<Env, "SESSIONS" | "RUNNERS"> {
   SEEKER_TOKENS?: string;
   /** Optional Google AI Studio key. Adds the `gemini` counselor. */
   GEMINI_API_KEY?: string;
+  /** Encrypts API keys saved in the panel (at least 32 characters). */
+  KEYS_SECRET?: string;
   /** Owner token for the control panel (at least 32 characters). */
   PANEL_TOKEN?: string;
 }

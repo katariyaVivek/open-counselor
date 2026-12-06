@@ -34,7 +34,7 @@ export function createServer(): McpServer {
       inputSchema: z.object({}),
     },
     async () => {
-      const list = (await availableCounselors(env)).map((c) => ({ id: c.id, adapter: c.adapter, model: c.model }));
+      const list = (await availableCounselors(env)).map((c) => ({ id: c.id, adapter: c.adapter, model: c.model, default: c.inDefault }));
       return {
         content: [text(list.length ? list.map((c) => `- ${c.id} (${c.adapter}, ${c.model})`).join("\n") : "No counselors available.")],
         structuredContent: { counselors: list },
@@ -94,8 +94,8 @@ export function createServer(): McpServer {
       const council = choice.council.map((c) => c.id);
       await recordCase(env.DB, { id: caseId, seeker: seekerName(), mode: input.mode, brief, redactions: findings });
       await recordSession(env.DB, { id: sessionId, caseId, council });
-      const models = Object.fromEntries(choice.council.map((c) => [c.id, c.model]));
-      await env.SESSIONS.get(env.SESSIONS.idFromName(sessionId)).start({ sessionId, mode: input.mode, brief, council, models });
+      const specs = Object.fromEntries(choice.council.map((c) => [c.id, c.spec]));
+      await env.SESSIONS.get(env.SESSIONS.idFromName(sessionId)).start({ sessionId, mode: input.mode, brief, council, specs });
 
       const result = await waitAndReport(sessionId, input.wait_seconds);
       if (findings.length) {

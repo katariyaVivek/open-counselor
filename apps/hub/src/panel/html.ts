@@ -144,7 +144,7 @@ const SECURITY_HEADERS: Record<string, string> = {
 export function page(
   title: string,
   body: Raw,
-  opts: { status?: number; nav?: "sessions" | "counselors" | null; refreshSeconds?: number; headers?: Record<string, string> } = {},
+  opts: { status?: number; nav?: "sessions" | "council" | "connections" | null; refreshSeconds?: number; headers?: Record<string, string> } = {},
 ): Response {
   const nav =
     opts.nav === null
@@ -153,7 +153,8 @@ export function page(
           <a class="brand" href="/panel">Open Counselor</a>
           <span class="spacer"></span>
           <a href="/panel" class="${opts.nav === "sessions" ? "on" : ""}">Sessions</a>
-          <a href="/panel/counselors" class="${opts.nav === "counselors" ? "on" : ""}">Counselors</a>
+          <a href="/panel/council" class="${opts.nav === "council" ? "on" : ""}">Council</a>
+          <a href="/panel/connections" class="${opts.nav === "connections" ? "on" : ""}">Connections</a>
           <form method="post" action="/panel/logout"><button class="link">Log out</button></form>
         </nav>`;
   const doc = html`<!DOCTYPE html>
@@ -235,4 +236,19 @@ button.link{background:none;border:0;padding:6px 10px;font-weight:400}
 .login form{display:flex;flex-direction:column;gap:12px}
 .notice{border-left:3px solid var(--warn);padding:8px 12px;background:var(--card);border-radius:6px;font-size:14px}
 .pager{display:flex;justify-content:center;margin-top:18px}
+.pill.ok{color:var(--ok)}.pill.warn{color:var(--warn)}.pill.accent{color:var(--accent)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.controls form{display:contents}
+button.small,a.button.small{padding:7px 12px;font-size:14px;border-radius:9px}
+button.ghost,a.button.ghost{background:none;color:var(--fg);border:1px solid var(--line)}
+button.danger{background:none;color:var(--bad);border:1px solid var(--line)}
+a.button{display:inline-block;text-decoration:none;font-weight:600;padding:10px 16px;border-radius:10px;background:var(--fg);color:var(--bg)}
+select,input[type=text]{font:inherit;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--fg);max-width:100%}
+input[type=text]{flex:1;min-width:0}
+.stack{display:flex;flex-direction:column;gap:10px}.stack > p{margin:0}
+.stack label{font-size:14px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+.big-code{font-size:28px;font-weight:700;letter-spacing:.08em;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.copy{user-select:all;-webkit-user-select:all;word-break:break-all;white-space:pre-wrap}
+.rank{display:inline-block;min-width:24px;height:24px;line-height:24px;text-align:center;border-radius:999px;background:var(--bg);font-size:13px;font-weight:700;margin-right:6px}
+.ok-note{border-left:3px solid var(--ok);padding:8px 12px;background:var(--card);border-radius:6px;font-size:14px}
 `;

@@ -180,7 +180,8 @@ against the local Workers runtime).
 | **M2** ✅ | Control panel (read-only): session list, transcripts, costs; owner-token login (Cloudflare Access optional later) | Owner reads a full transcript from a phone |
 | **M3** ✅ | Runner with `codex-cli` and `gemini-cli`; runner tokens; offline handling | A council includes a subscription-backed model running on a free VM |
 | **M4** | `claude-cli` adapter (after terms check), `critique` + `hammer` modes, `ask`, `close`, `search_records` | Full v0 tool set works end to end |
-| **M5** | Budgets, redaction, token management in the panel | Ready for daily use |
+| **M3.5** ✅ | Panel-managed councils: subscription sign-in through the server, encrypted API keys (Gemini, OpenRouter, OpenAI, Workers AI), model + reasoning effort per counselor, default council and order, server tokens with a one-command installer | The owner sets up and changes councils from a phone without a terminal |
+| **M5** | Budgets, seeker token management in the panel | Ready for daily use |
 
 ## What the owner needs to set up
 

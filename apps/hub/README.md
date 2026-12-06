@@ -7,16 +7,17 @@ remote MCP to convene a council of AI models. Runs on Cloudflare's free plan.
 - **One Durable Object per council session**, so sessions survive restarts and resume
 - **D1 ledger**: append-only records of cases, councils, opinions, syntheses, events
 - **Control panel** at `/panel`: browse sessions and transcripts from a phone
-- **Counselors**: subscription CLIs through runners (Codex today, see
-  [`docs/runner-oracle.md`](../../docs/runner-oracle.md)), Gemini via a
-  free-tier API key, and optionally Workers AI models (free daily allocation;
-  off by default, set `WORKERS_AI_MODELS` to turn them on).
+- **Counselors**, chosen in the panel: subscription models through a server
+  running the official CLI (ChatGPT via Codex, see
+  [`docs/runner-oracle.md`](../../docs/runner-oracle.md)), and API models with
+  a saved key (Gemini, OpenRouter, OpenAI) or Workers AI (no key). Each with
+  its own reasoning effort.
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
-| `list_counselors` | Counselors this hub can call right now |
+| `list_counselors` | Counselors that can sit right now, and which are in the default council |
 | `convene` | Opens a council on a case (`title`, `problem`, `question`, optional `context`, `attempts`, `constraints`) in a `mode` (`advise`, `critique`, `hammer`). Waits up to `wait_seconds` (max 55) and returns opinions plus synthesis |
 | `get_session` | Status, opinions, and synthesis of a session; can wait too |
 
@@ -98,29 +99,46 @@ npx wrangler d1 execute DB --remote --command "SELECT * FROM cases ORDER BY crea
 
 ## Control panel
 
-Owner-only, read-only views of the ledger at `/panel`, built for a phone:
+Owner-only, at `/panel`, built for a phone. Plain server-rendered forms, no
+JavaScript.
 
-- **Sessions**: every council, newest first, with status, mode, seeker, answers,
-  errors, and tokens; search across case text; running sessions refresh themselves
-- **Session**: synthesis, each counselor's opinion (or failure), the case brief,
-  redaction notes, decisions/outcomes, and the event timeline
-- **Counselors**: sessions, answers, errors, and tokens per counselor, plus who
-  is available right now
+- **Council:** every counselor you've set up, in order. For each one: its
+  reasoning effort (from the efforts that model supports), whether it sits on
+  the **default council**, its position (↑/↓; the top default counselor that
+  answers writes the synthesis), and whether it's ready right now or why not
+  (server offline, not signed in). **Add counselors** lists models from each
+  connection: your subscription's models via a server, or a provider's models
+  via an API key.
+- **Connections:**
+  - **Servers:** online servers and their CLIs. **Sign in with ChatGPT** runs
+    the device sign-in on the server and shows you the link and code.
+    **Add a server** creates a token and a one-line setup command
+    (`/install.sh`).
+  - **API keys:** Google Gemini (free AI Studio key), OpenRouter, OpenAI. Keys
+    are checked, encrypted with `KEYS_SECRET` and stored in D1; only the last 4
+    characters are shown. Workers AI needs no key.
+  - **Recent changes:** every settings change, recorded append-only (never key
+    values).
+- **Sessions:** every council with its synthesis, opinions, case and timeline.
+- **Usage stats:** answers, errors and tokens per counselor.
 
 <p>
-  <img src="../../docs/screenshots/1-sessions-light.png" width="240" alt="Sessions list">
-  <img src="../../docs/screenshots/2-session-dark.png" width="240" alt="Session detail, dark mode">
-  <img src="../../docs/screenshots/4-counselors.png" width="240" alt="Counselor stats">
+  <img src="../../docs/screenshots/5-council.png" width="200" alt="Council: order, effort and default council">
+  <img src="../../docs/screenshots/7-pick-models.png" width="200" alt="Picking models with reasoning effort">
+  <img src="../../docs/screenshots/6-sign-in.png" width="200" alt="ChatGPT sign-in code shown in the panel">
+  <img src="../../docs/screenshots/1-sessions-light.png" width="200" alt="Sessions list">
 </p>
 
-Log in by pasting the panel token; the hub sets a signed, HttpOnly, `SameSite=Strict`
-cookie for 30 days. Rotating the token logs every browser out. Set it with:
+Secrets (set with `npx wrangler secret put <NAME> --env=""`):
 
-```sh
-openssl rand -hex 32
-npx wrangler secret put PANEL_TOKEN --env=""
-```
+| Secret | |
+|---|---|
+| `PANEL_TOKEN` | Panel login (32+ characters, e.g. `openssl rand -hex 32`). Rotating it logs every browser out |
+| `KEYS_SECRET` | Encrypts saved API keys (32+ characters). Losing it means re-entering keys |
+| `SEEKER_TOKENS` | JSON `{"<token>": "<agent name>"}` for MCP clients |
+| `RUNNER_TOKENS` | Optional JSON `{"<token>": "<server name>"}`; servers added in the panel don't need it |
 
-Pages are server-rendered with no JavaScript; model output is escaped and only
-a small markdown subset is rendered. A strict Content-Security-Policy blocks
-scripts entirely.
+Log in by pasting the panel token; the hub sets a signed, HttpOnly,
+`SameSite=Strict` cookie for 30 days. Forms only accept same-origin posts, and
+a strict Content-Security-Policy blocks scripts entirely. Model output is
+escaped and only a small markdown subset is rendered.

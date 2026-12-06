@@ -2,6 +2,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { authenticate } from "./auth.js";
 import type { HubEnv } from "./env.js";
 import { createServer } from "./mcp.js";
+import { installScript } from "./install-script.js";
 import { handlePanel } from "./panel/routes.js";
 // The built runner, served for one-command installs on a runner machine.
 import runnerScript from "../../runner/release/open-counselor-runner.mjs.txt";
@@ -22,6 +23,12 @@ export default {
     if (url.pathname === "/runner.mjs" && request.method === "GET") {
       return new Response(runnerScript, {
         headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" },
+      });
+    }
+
+    if (url.pathname === "/install.sh" && request.method === "GET") {
+      return new Response(installScript(url.origin), {
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" },
       });
     }
 

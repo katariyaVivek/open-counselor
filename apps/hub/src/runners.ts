@@ -1,25 +1,58 @@
 import { DurableObject } from "cloudflare:workers";
 import {
-  RUNNER_COUNSELOR_ID,
+  EFFORT_NAME,
+  MODEL_SLUG,
+  RUNNER_CLIS,
   RUNNER_PROTOCOL_VERSION,
   redact,
+  sanitizeClis,
   type ChatMessage,
+  type CliInfo,
   type CounselorReply,
   type HubToRunner,
-  type RunnerCounselorInfo,
+  type LoginState,
+  type RunnerCli,
   type RunnerToHub,
 } from "@open-counselor/core";
 import { safeEqual } from "./auth.js";
+import { runnerNameForToken } from "./config-store.js";
 import type { HubEnv } from "./env.js";
 
 /** How long an unauthenticated socket may stay open. */
 const HELLO_TIMEOUT_MS = 10_000;
 const MAX_REPLY_CHARS = 60_000;
+/** Panel sign-ins are forgotten after this long. */
+const LOGIN_TTL_MS = 30 * 60_000;
+
+/** Sign-in pages a runner may send the owner to, per CLI. */
+const LOGIN_HOSTS: Record<RunnerCli, RegExp> = {
+  codex: /(^|\.)(openai\.com|chatgpt\.com)$/,
+  "gemini-cli": /(^|\.)google\.com$/,
+};
 
 interface Attachment {
   connectedAt: number;
   runner: string | null;
-  counselors: RunnerCounselorInfo[];
+  version?: string;
+  clis: CliInfo[];
+}
+
+export interface LoginRecord {
+  loginId: string;
+  runner: string;
+  cli: RunnerCli;
+  state: LoginState;
+  url?: string;
+  code?: string;
+  message?: string;
+  createdAt: number;
+}
+
+export interface OnlineRunner {
+  runner: string;
+  version: string;
+  connectedAt: number;
+  clis: CliInfo[];
 }
 
 interface Pending {
@@ -29,15 +62,13 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>;
 }
 
-export interface OnlineCounselor extends RunnerCounselorInfo {
-  runner: string;
-}
-
 /** Dispatch never throws across the RPC boundary; failures come back as values. */
 export type DispatchResult = { ok: true; reply: CounselorReply } | { ok: false; error: string };
 
 export interface DispatchRequest {
-  counselorId: string;
+  cli: RunnerCli;
+  model?: string;
+  effort?: string;
   messages: ChatMessage[];
   timeoutMs: number;
 }
@@ -67,7 +98,7 @@ export class RunnerHub extends DurableObject<HubEnv> {
     }
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ connectedAt: Date.now(), runner: null, counselors: [] } satisfies Attachment);
+    server.serializeAttachment({ connectedAt: Date.now(), runner: null, clis: [] } satisfies Attachment);
     await this.ctx.storage.setAlarm(Date.now() + HELLO_TIMEOUT_MS + 1000);
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -101,6 +132,10 @@ export class RunnerHub extends DurableObject<HubEnv> {
 
     if (msg.type === "ping") {
       this.send(ws, { type: "pong" });
+    } else if (msg.type === "status") {
+      ws.serializeAttachment({ ...a, clis: sanitizeClis(msg.clis) } satisfies Attachment);
+    } else if (msg.type === "login_update") {
+      await this.loginUpdate(a.runner, msg);
     } else if (msg.type === "result") {
       const p = this.pending.get(msg.turnId);
       if (!p || p.ws !== ws) return; // late or unknown result
@@ -121,20 +156,73 @@ export class RunnerHub extends DurableObject<HubEnv> {
       ws.close(4002, `unsupported protocol ${msg.protocol}; hub speaks ${RUNNER_PROTOCOL_VERSION}`);
       return;
     }
+    const token = String(msg.token ?? "");
     let runner: string | null = null;
-    for (const [token, name] of parseRunnerTokens(this.env.RUNNER_TOKENS)) {
-      if ((await safeEqual(String(msg.token ?? ""), token)) && runner === null) runner = name;
+    for (const [envToken, name] of parseRunnerTokens(this.env.RUNNER_TOKENS)) {
+      if ((await safeEqual(token, envToken)) && runner === null) runner = name;
     }
+    runner ??= await runnerNameForToken(this.env.DB, token).catch(() => null);
     if (!runner) {
       ws.close(4001, "invalid runner token");
       return;
     }
-    const counselors = (Array.isArray(msg.counselors) ? msg.counselors : [])
-      .filter((c) => RUNNER_COUNSELOR_ID.test(String(c?.id)))
-      .slice(0, 10)
-      .map((c) => ({ id: String(c.id), model: String(c.model ?? c.id).slice(0, 100) }));
-    ws.serializeAttachment({ ...a, runner, counselors } satisfies Attachment);
-    this.send(ws, { type: "welcome", runner, accepted: counselors.map((c) => c.id) });
+    // One connection per runner name: a reconnect replaces the stale socket.
+    for (const other of this.authed()) if (other.a.runner === runner && other.ws !== ws) other.ws.close(4003, "replaced by a newer connection");
+    const clis = sanitizeClis(msg.clis);
+    ws.serializeAttachment({ ...a, runner, version: String(msg.version ?? "").slice(0, 20), clis } satisfies Attachment);
+    this.send(ws, { type: "welcome", runner });
+  }
+
+  private async loginUpdate(runner: string | null, msg: Extract<RunnerToHub, { type: "login_update" }>): Promise<void> {
+    const key = `login:${String(msg.loginId)}`;
+    const rec = await this.ctx.storage.get<LoginRecord>(key);
+    if (!rec || rec.runner !== runner) return;
+    const next: LoginRecord = { ...rec, state: ["starting", "pending", "done", "failed"].includes(msg.state) ? msg.state : "failed" };
+    if (msg.state === "pending") {
+      let url: URL | null = null;
+      try {
+        url = new URL(String(msg.url));
+      } catch {
+        url = null;
+      }
+      const code = String(msg.code ?? "");
+      if (!url || url.protocol !== "https:" || !LOGIN_HOSTS[rec.cli].test(url.hostname) || !/^[A-Z0-9-]{4,16}$/.test(code)) {
+        next.state = "failed";
+        next.message = "The runner sent an unexpected sign-in link, so it isn't shown.";
+      } else {
+        next.url = url.toString();
+        next.code = code;
+      }
+    }
+    if (msg.message) next.message = redact(String(msg.message)).text.slice(0, 300);
+    await this.ctx.storage.put(key, next);
+  }
+
+  /** Starts a sign-in for `cli` on the named runner; poll loginState for the link and code. */
+  async startLogin(runner: string, cli: RunnerCli): Promise<{ ok: true; loginId: string } | { ok: false; error: string }> {
+    if (!RUNNER_CLIS.includes(cli)) return { ok: false, error: "unknown CLI" };
+    const target = this.authed().find((x) => x.a.runner === runner);
+    if (!target) return { ok: false, error: `${runner} is not connected right now.` };
+    if (!target.a.clis.some((c) => c.cli === cli)) return { ok: false, error: `${cli} is not installed on ${runner}.` };
+    const loginId = crypto.randomUUID();
+    await this.ctx.storage.put(`login:${loginId}`, { loginId, runner, cli, state: "starting", createdAt: Date.now() } satisfies LoginRecord);
+    this.send(target.ws, { type: "login", loginId, cli });
+    return { ok: true, loginId };
+  }
+
+  async loginState(loginId: string): Promise<LoginRecord | null> {
+    const rec = await this.ctx.storage.get<LoginRecord>(`login:${loginId}`);
+    if (!rec) return null;
+    if (Date.now() - rec.createdAt > LOGIN_TTL_MS) {
+      await this.ctx.storage.delete(`login:${loginId}`);
+      return null;
+    }
+    return rec;
+  }
+
+  /** Asks every connected runner to re-check logins and models. */
+  async refreshAll(): Promise<void> {
+    for (const { ws } of this.authed()) this.send(ws, { type: "refresh" });
   }
 
   async webSocketClose(ws: WebSocket, code: number): Promise<void> {
@@ -165,13 +253,9 @@ export class RunnerHub extends DurableObject<HubEnv> {
       .filter((x) => x.a.runner);
   }
 
-  /** Counselors served by currently connected runners. */
-  async online(): Promise<OnlineCounselor[]> {
-    const seen = new Map<string, OnlineCounselor>();
-    for (const { a } of this.authed()) {
-      for (const c of a.counselors) if (!seen.has(c.id)) seen.set(c.id, { ...c, runner: a.runner! });
-    }
-    return [...seen.values()];
+  /** Connected runners and what each offers. */
+  async online(): Promise<OnlineRunner[]> {
+    return this.authed().map(({ a }) => ({ runner: a.runner!, version: a.version ?? "", connectedAt: a.connectedAt, clis: a.clis }));
   }
 
   /** Sends a turn to a runner serving `counselorId` and waits for its answer. */
@@ -186,12 +270,14 @@ export class RunnerHub extends DurableObject<HubEnv> {
   private async dispatchOrThrow(req: DispatchRequest): Promise<CounselorReply> {
     const waitMs = Number(this.env.RUNNER_WAIT_MS ?? 30_000);
     const deadline = Date.now() + waitMs;
-    let target = this.pickRunner(req.counselorId);
+    if (req.model !== undefined && !MODEL_SLUG.test(req.model)) throw new Error("invalid model name");
+    if (req.effort !== undefined && !EFFORT_NAME.test(req.effort)) throw new Error("invalid reasoning effort");
+    let target = this.pickRunner(req.cli);
     while (!target && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, Math.min(1000, waitMs)));
-      target = this.pickRunner(req.counselorId);
+      target = this.pickRunner(req.cli);
     }
-    if (!target) throw new Error(`no runner is online for ${req.counselorId}`);
+    if (!target) throw new Error(`no runner with ${req.cli} signed in is online`);
 
     const turnId = crypto.randomUUID();
     const ws = target;
@@ -202,7 +288,7 @@ export class RunnerHub extends DurableObject<HubEnv> {
       }, req.timeoutMs + 5_000);
       this.pending.set(turnId, { ws, resolve, reject, timer });
       try {
-        this.send(ws, { type: "turn", turnId, counselorId: req.counselorId, messages: req.messages, timeoutMs: req.timeoutMs });
+        this.send(ws, { type: "turn", turnId, cli: req.cli, model: req.model, effort: req.effort, messages: req.messages, timeoutMs: req.timeoutMs });
       } catch (err) {
         clearTimeout(timer);
         this.pending.delete(turnId);
@@ -211,11 +297,11 @@ export class RunnerHub extends DurableObject<HubEnv> {
     });
   }
 
-  /** The least busy connected runner that serves this counselor. */
-  private pickRunner(counselorId: string): WebSocket | null {
+  /** The least busy connected runner with this CLI signed in. */
+  private pickRunner(cli: RunnerCli): WebSocket | null {
     const load = (ws: WebSocket) => [...this.pending.values()].filter((p) => p.ws === ws).length;
     const candidates = this.authed()
-      .filter((x) => x.a.counselors.some((c) => c.id === counselorId))
+      .filter((x) => x.a.clis.some((c) => c.cli === cli && c.loggedIn !== false))
       .map((x) => x.ws)
       .sort((x, y) => load(x) - load(y));
     return candidates[0] ?? null;
