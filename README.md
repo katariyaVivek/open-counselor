@@ -241,8 +241,9 @@ Counselor-side:
 - **Better cases and memory:** a minimum bar for cases, code packs, follow-up
   rounds with the evidence counselors ask for, outcome records, and
   `search_records` over everything past.
-- Next: M5 (budgets, per-seeker tokens), then a Claude runner after a terms
-  check. Full plan in [`docs/PLAN-v0.md`](docs/PLAN-v0.md).
+- **Daily use (M5):** a token per agent from the panel, daily limits, and a
+  pause switch.
+- Next: a Claude runner after a terms check. Full plan in [`docs/PLAN-v0.md`](docs/PLAN-v0.md).
 
 ## Repository
 

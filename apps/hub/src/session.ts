@@ -19,6 +19,7 @@ import {
 import { findCounselor, type CounselorSpec } from "./counselors/registry.js";
 import type { HubEnv } from "./env.js";
 import { listTurns, recordCounselor, recordEvent, recordFollowUp, recordTurn } from "./ledger.js";
+import { isPaused } from "./limits.js";
 
 export const COUNSELOR_TIMEOUT_MS = 120_000;
 const MAX_ATTEMPTS = 5;
@@ -162,6 +163,14 @@ export class CouncilSession extends DurableObject<HubEnv> {
     if (!state) return;
     if (state.phase === "done" || state.phase === "failed") {
       await this.cleanup();
+      return;
+    }
+
+    // The owner's pause switch stops running sessions at their next step.
+    if (await isPaused(this.env.DB)) {
+      const round = state.round ?? 1;
+      if (round > 1) await this.finish(state, "done", `round ${round} stopped: the owner paused councils; earlier rounds stand`);
+      else await this.finish(state, "failed", "stopped: the owner paused councils");
       return;
     }
 

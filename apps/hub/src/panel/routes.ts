@@ -19,6 +19,8 @@ import {
 import { formatTokens, html, markdown, page, timeAgo, type Raw } from "./html.js";
 import { counselorStats, listSessions, outcomeTotals, sessionExtras, statusFromEvent, totals } from "./queries.js";
 import { checkLoginToken, clearCookie, hasValidSession, issueCookie, panelConfigured } from "./session-cookie.js";
+import { pauseBanner } from "./agents.js";
+import { flash as flashMessage } from "./forms.js";
 import { handleSettings } from "./settings.js";
 
 const PAGE_SIZE = 30;
@@ -140,7 +142,7 @@ function statusPill(status: string): Raw {
 async function sessionsPage(env: HubEnv, url: URL): Promise<Response> {
   const q = url.searchParams.get("q")?.trim().slice(0, 200) || undefined;
   const before = url.searchParams.get("before") || undefined;
-  const [rows, t] = await Promise.all([listSessions(env.DB, { q, before, limit: PAGE_SIZE + 1 }), totals(env.DB)]);
+  const [rows, t, banner] = await Promise.all([listSessions(env.DB, { q, before, limit: PAGE_SIZE + 1 }), totals(env.DB), pauseBanner(env)]);
   const more = rows.length > PAGE_SIZE;
   const shown = rows.slice(0, PAGE_SIZE);
   const anyRunning = shown.some((r) => r.status === "running");
@@ -153,6 +155,8 @@ async function sessionsPage(env: HubEnv, url: URL): Promise<Response> {
     "Sessions",
     html`
       <h1>Sessions</h1>
+      ${flashMessage(url)}
+      ${banner}
       <div class="stats">
         <div class="stat"><b>${t.sessions}</b><span>sessions</span></div>
         <div class="stat"><b>${t.last24h}</b><span>last 24 hours</span></div>

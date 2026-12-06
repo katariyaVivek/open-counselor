@@ -1,5 +1,6 @@
 import { createMcpHandler } from "agents/mcp/server";
 import { authenticate } from "./auth.js";
+import { touchSeekerToken } from "./limits.js";
 import type { HubEnv } from "./env.js";
 import { createServer } from "./mcp.js";
 import { installScript } from "./install-script.js";
@@ -44,10 +45,11 @@ export default {
     if (url.pathname === "/mcp") {
       // Let CORS preflight through to the MCP handler; everything else needs a token.
       if (request.method !== "OPTIONS") {
-        const auth = await authenticate(request, env.SEEKER_TOKENS);
+        const auth = await authenticate(request, env.DB, env.SEEKER_TOKENS);
         if (!auth.ok) {
           return Response.json({ error: auth.message }, { status: auth.status, headers: { "www-authenticate": "Bearer" } });
         }
+        if (auth.tokenId) ctx.waitUntil(touchSeekerToken(env.DB, auth.tokenId).catch(() => {}));
         // The MCP handler exposes ctx.props to tools via getMcpAuthContext().
         const authedCtx = {
           waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p),

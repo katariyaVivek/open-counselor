@@ -35,6 +35,7 @@ import {
   type FollowUpRecord,
   type OutcomeRecord,
 } from "./ledger.js";
+import { checkRound } from "./limits.js";
 import { searchRecords, type SearchHit } from "./search.js";
 import type { Phase } from "./session.js";
 
@@ -182,6 +183,8 @@ export function createServer(): McpServer {
       const pack = toPack(input.pack);
       const issues = [...checkCase({ ...brief, pack }, input.kind), ...(pack ? checkPack(pack) : [])];
       if (issues.length) return sentBack("Case", issues);
+      const allowed = await checkRound(env.DB, seekerName());
+      if (!allowed.ok) return { content: [text(allowed.error)], isError: true };
       const choice = await chooseCouncil(env, input.counselors);
       if (!choice.ok) return { content: [text(choice.error)], isError: true };
 
@@ -334,6 +337,8 @@ export function createServer(): McpServer {
       const pack = toPack(input.pack);
       const issues = [...checkFollowUp({ ...followUp, round: status.round + 1, pack }), ...(pack ? checkPack(pack) : [])];
       if (issues.length) return sentBack("Follow-up", issues);
+      const allowed = await checkRound(env.DB, seekerName());
+      if (!allowed.ok) return { content: [text(allowed.error)], isError: true };
 
       const started = await session.followUp({
         followUp,

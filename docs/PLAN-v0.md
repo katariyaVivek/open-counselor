@@ -152,11 +152,12 @@ corrections(id, target_table, target_id, note, created_at)
 
 ## Security
 
-- MCP endpoint: bearer token per seeker (owner creates tokens in the panel).
+- MCP endpoint: bearer token per seeker (owner creates tokens in the panel, stored hashed, revocable).
 - Runner endpoint: separate token per runner, revocable.
 - Panel: owner-token login, signed HttpOnly SameSite=Strict cookie, strict CSP, no JavaScript.
-- Budgets enforced in the Session object: max counselors, rounds, tokens,
-  wall time.
+- Budgets: per-session bounds (council size, 3 rounds, per-turn timeouts,
+  retry limit) and daily limits per agent and in total (rounds, API tokens),
+  plus an owner pause switch that also stops running sessions.
 - Counselor output is returned to the seeker as **data** (clearly labeled),
   never as instructions.
 
@@ -185,7 +186,7 @@ against the local Workers runtime).
 | **M3.7** ✅ | Case packs: excerpts with line numbers, diff and base commit shared with every counselor; credentials rejected before sharing; only a manifest kept; citations and "Evidence to fetch" in answers | Counselors judge the seeker's actual code |
 | **M3.8** ✅ | Replay test: 3 solved cases, summary-only vs pack ([results](replay/results.md)). Packs add precision, not root-cause wins; counselors mostly asked for runtime evidence. Decision: no repo clones for now; next is a follow-up round where the seeker answers "Evidence to fetch" | Data-backed decision on repo access |
 | **M3.9** ✅ | Follow-up rounds: the seeker brings back what the council asked for (`follow_up`: evidence, notes, a sharper question, more code); counselors see the last synthesis and their own answer and say what the evidence settled. Up to 2 per session; packs kept 24 h for them; `follow_ups` table; panel shows rounds | Closes the gap the replay test exposed |
-| **M5** | Budgets, seeker token management in the panel | Ready for daily use |
+| **M5** ✅ | Agent tokens in the panel (hashed, shown once, revocable, last used, daily count; the `SEEKER_TOKENS` secret still works), daily limits (rounds per agent and in total, API tokens), pause switch that also stops running sessions | Ready for daily use |
 
 ## What the owner needs to set up
 

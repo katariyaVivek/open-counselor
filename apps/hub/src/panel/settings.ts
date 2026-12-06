@@ -24,6 +24,8 @@ import { onlineRunners, runnerHub } from "../counselors/runner.js";
 import { keysSecretReady } from "../crypto.js";
 import type { HubEnv } from "../env.js";
 import type { LoginRecord, OnlineRunner } from "../runners.js";
+import { agentsSections, handleAgents } from "./agents.js";
+import { back, flash, str } from "./forms.js";
 import { html, page, timeAgo, type Raw } from "./html.js";
 
 /**
@@ -36,24 +38,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KEY_PROVIDERS = (Object.keys(PROVIDERS) as ApiProvider[]).filter((p) => PROVIDERS[p].needsKey);
 const MAX_MODELS_SHOWN = 60;
 
-const back = (location: string, msg?: { ok?: string; err?: string }) => {
-  const u = new URL(location, "https://x");
-  if (msg?.ok) u.searchParams.set("ok", msg.ok);
-  if (msg?.err) u.searchParams.set("err", msg.err);
-  return new Response(null, { status: 303, headers: { location: `${u.pathname}${u.search}`, "cache-control": "no-store" } });
-};
-
-function flash(url: URL): Raw | string {
-  const ok = url.searchParams.get("ok")?.slice(0, 300);
-  const err = url.searchParams.get("err")?.slice(0, 500);
-  return html`${ok ? html`<p class="ok-note">${ok}</p>` : ""}${err ? html`<p class="notice">${err}</p>` : ""}`;
-}
-
-const str = (form: FormData, name: string, max = 200) => String(form.get(name) ?? "").trim().slice(0, max);
-
 /** Routes under /panel/council and /panel/connections. Returns null if the path isn't one of them. */
 export async function handleSettings(request: Request, env: HubEnv, url: URL, path: string): Promise<Response | null> {
   const post = request.method === "POST";
+  const agents = await handleAgents(request, env, url, path, (extra) => connectionsPage(env, new URL("/panel/connections", url), extra));
+  if (agents) return agents;
   if (path === "/panel/council") return post ? null : councilPage(env, url);
   if (path === "/panel/council/update" && post) return updateCounselor(env, await request.formData());
   if (path === "/panel/council/add") return post ? addCounselor(env, await request.formData()) : addPage(env, url);
@@ -364,11 +353,12 @@ async function addCounselor(env: HubEnv, form: FormData): Promise<Response> {
 // ---------- Connections ----------
 
 async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Response> {
-  const [runners, keys, tokens, events] = await Promise.all([
+  const [runners, keys, tokens, events, agents] = await Promise.all([
     onlineRunners(env),
     listApiKeys(env.DB),
     listRunnerTokens(env.DB),
     listConfigEvents(env.DB, 15),
+    agentsSections(env),
   ]);
   const secretOk = keysSecretReady(env.KEYS_SECRET);
 
@@ -391,6 +381,7 @@ async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Resp
       <h1>Connections</h1>
       ${flash(url)}
       ${extra ?? ""}
+      ${agents}
       <h2>Subscriptions (servers)</h2>
       <p class="muted small">A server runs your subscription CLIs (ChatGPT via Codex) and connects out to this hub. Sign in from here; logins stay on the server.</p>
       ${runners.length

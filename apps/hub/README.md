@@ -92,6 +92,16 @@ evidence settles. The new synthesis has **What the evidence settled**,
 - Recorded in `follow_ups` (append-only, one row per round, code as a manifest
   only). The session page shows every round, latest first.
 
+**Memory: search past sessions.** `search_records` lets a seeker check
+whether something came up before, and how that counsel held up, before
+convening again. It matches the case, syntheses, opinions, follow-ups,
+decisions and outcomes. Ranking: sessions matching more terms come first, then
+matches in the title (strongest), syntheses and outcomes, then the case and
+follow-ups, then opinions; newest breaks ties. `verdict: "misleading"` finds
+counsel that went wrong. The panel's search box uses the same matching (every
+term must match). It's plain `LIKE` over indexed lookups: fine at one owner's
+scale, and unlike SQLite full-text tables it keeps the database exportable.
+
 **Outcomes.** Each answer reminds the seeker to call `record_outcome` once it
 knows how things went; the owner can also record one on the session page.
 Sessions show the latest verdict, and **Usage stats** counts how often each
@@ -126,16 +136,15 @@ npx wrangler login                      # or set CLOUDFLARE_API_TOKEN
 npx wrangler d1 create open-counselor
 npx wrangler d1 migrations apply DB --remote
 
-# 2. Create a seeker token (one per agent if you like) and store it as a secret
-openssl rand -hex 32
-npx wrangler secret put SEEKER_TOKENS --env=""   # paste: {"<token>":"claude-code"}
+# 2. Panel login and key encryption (32+ characters each, e.g. openssl rand -hex 32)
+npx wrangler secret put PANEL_TOKEN --env=""
+npx wrangler secret put KEYS_SECRET --env=""
 
-# 3. Optional: add a Gemini counselor with a free Google AI Studio key
-npx wrangler secret put GEMINI_API_KEY --env=""
-
-# 4. Deploy
+# 3. Deploy
 npm run deploy
 ```
+
+Then create a token for each agent in the panel (**Connections → Agents**).
 
 The hub is then at `https://open-counselor-hub.<your-subdomain>.workers.dev`.
 Check `GET /health`.
@@ -145,7 +154,8 @@ Counselor models are configured in `wrangler.jsonc` (`WORKERS_AI_MODELS`,
 
 ## Connect an agent
 
-Claude Code:
+Create a token in the panel (**Connections → Agents → Add an agent**). It's
+shown once, with the command for Claude Code:
 
 ```sh
 claude mcp add --transport http open-counselor \
@@ -156,15 +166,31 @@ claude mcp add --transport http open-counselor \
 Any MCP client that supports Streamable HTTP and custom headers works the same
 way: URL `.../mcp`, header `Authorization: Bearer <token>`.
 
-**Memory: search past sessions.** `search_records` lets a seeker check
-whether something came up before, and how that counsel held up, before
-convening again. It matches the case, syntheses, opinions, follow-ups,
-decisions and outcomes. Ranking: sessions matching more terms come first, then
-matches in the title (strongest), syntheses and outcomes, then the case and
-follow-ups, then opinions; newest breaks ties. `verdict: "misleading"` finds
-counsel that went wrong. The panel's search box uses the same matching (every
-term must match). It's plain `LIKE` over indexed lookups: fine at one owner's
-scale, and unlike SQLite full-text tables it keeps the database exportable.
+Give each agent its own token: its name is recorded on every case it opens,
+it has its own daily count, and revoking it cuts off only that agent. Only a
+hash of each token is stored. Tokens in the older `SEEKER_TOKENS` secret keep
+working and are listed on the same page.
+
+## Limits and the pause switch
+
+Your subscriptions and free tiers are the real budget, so the hub stops a
+runaway agent before it uses them up. In the panel, **Connections → Daily
+limits**:
+
+| Limit | Default | Counts |
+|---|---|---|
+| Rounds per agent per day | 30 | Each `convene` and each `follow_up` by that agent |
+| Rounds per day, all agents | 60 | The same, across agents |
+| API tokens per day | none | Tokens reported by API counselors (useful with a paid key). Subscription (Codex) turns don't report tokens |
+
+Days are UTC. Limits are checked when a round starts: a round already running
+finishes, and the agent gets a clear refusal with when the count resets. Two
+rounds racing at the limit can both start; it's a guard, not an invoice.
+
+**Pause all councils** refuses every new round and stops running sessions at
+their next step (a follow-up round that's stopped leaves earlier rounds
+standing). The Sessions page shows the pause and today's usage. Every change
+is in **Recent changes**.
 
 ## Records
 
@@ -190,6 +216,10 @@ JavaScript.
   connection: your subscription's models via a server, or a provider's models
   via an API key.
 - **Connections:**
+  - **Agents:** a token per agent, shown once with its setup command; rounds
+    today, last used, revoke.
+  - **Daily limits:** rounds per agent and in total, API tokens, and the pause
+    switch.
   - **Servers:** online servers and their CLIs. **Sign in with ChatGPT** runs
     the device sign-in on the server and shows you the link and code.
     **Add a server** creates a token and a one-line setup command
@@ -220,7 +250,7 @@ Secrets (set with `npx wrangler secret put <NAME> --env=""`):
 |---|---|
 | `PANEL_TOKEN` | Panel login (32+ characters, e.g. `openssl rand -hex 32`). Rotating it logs every browser out |
 | `KEYS_SECRET` | Encrypts saved API keys (32+ characters). Losing it means re-entering keys |
-| `SEEKER_TOKENS` | JSON `{"<token>": "<agent name>"}` for MCP clients |
+| `SEEKER_TOKENS` | Optional, older setups: JSON `{"<token>": "<agent name>"}`. Agents added in the panel don't need it |
 | `RUNNER_TOKENS` | Optional JSON `{"<token>": "<server name>"}`; servers added in the panel don't need it |
 
 Log in by pasting the panel token; the hub sets a signed, HttpOnly,
