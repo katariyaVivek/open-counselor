@@ -1,0 +1,12 @@
+{
+ "kind": "bug",
+ "mode": "advise",
+ "wait_seconds": 0,
+ "title": "Panel pages return 500 right after deploying a new runner protocol",
+ "problem": "Open Counselor's hub is a Cloudflare Worker. Runners (daemons on a VM that drive subscription CLIs) connect over a hibernatable WebSocket to a RunnerHub Durable Object, which tracks each connection's runner name and the CLIs and models it offers. Today we deployed runner protocol v2 to the hub. The runner on the VM is still the old v1 build; we planned to update it next. Right after the deploy, the panel's Council and Connections pages return HTTP 500, and the MCP list_counselors tool fails too. The Sessions page still works. Everything worked before the deploy, and all tests pass locally.",
+ "context": "Protocol v2 hello: {type:'hello', protocol:2, token, version, clis:[{cli, version, loggedIn, models}]}. The hub closes a connection whose hello has a different protocol number with code 4002 and checks the runner token. Councils and the Council/Connections pages ask the RunnerHub which runners are online to decide which configured counselors are available. The tests connect v2 test runners only.",
+ "evidence": "GET /panel/council -> 500 Internal Server Error\nGET /panel/connections -> 500 Internal Server Error\nWorker log (wrangler tail): Uncaught TypeError: Cannot read properties of undefined (reading 'some')",
+ "attempts": "Redeployed the same build: still 500. Checked that D1 migration 0002 is applied (it is) and that the KEYS_SECRET secret is set (it is). Did not touch the VM.",
+ "constraints": "Fix must be on the hub; runners update themselves only when the owner pastes the update command.",
+ "question": "What is causing the 500s, and what is the right fix?"
+}

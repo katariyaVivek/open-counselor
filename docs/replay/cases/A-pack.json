@@ -1,0 +1,55 @@
+{
+ "kind": "bug",
+ "mode": "advise",
+ "wait_seconds": 0,
+ "title": "Panel pages return 500 right after deploying a new runner protocol",
+ "problem": "Open Counselor's hub is a Cloudflare Worker. Runners (daemons on a VM that drive subscription CLIs) connect over a hibernatable WebSocket to a RunnerHub Durable Object, which tracks each connection's runner name and the CLIs and models it offers. Today we deployed runner protocol v2 to the hub. The runner on the VM is still the old v1 build; we planned to update it next. Right after the deploy, the panel's Council and Connections pages return HTTP 500, and the MCP list_counselors tool fails too. The Sessions page still works. Everything worked before the deploy, and all tests pass locally.",
+ "context": "Protocol v2 hello: {type:'hello', protocol:2, token, version, clis:[{cli, version, loggedIn, models}]}. The hub closes a connection whose hello has a different protocol number with code 4002 and checks the runner token. Councils and the Council/Connections pages ask the RunnerHub which runners are online to decide which configured counselors are available. The tests connect v2 test runners only.",
+ "evidence": "GET /panel/council -> 500 Internal Server Error\nGET /panel/connections -> 500 Internal Server Error\nWorker log (wrangler tail): Uncaught TypeError: Cannot read properties of undefined (reading 'some')",
+ "attempts": "Redeployed the same build: still 500. Checked that D1 migration 0002 is applied (it is) and that the KEYS_SECRET secret is set (it is). Did not touch the VM.",
+ "constraints": "Fix must be on the hub; runners update themselves only when the owner pastes the update command.",
+ "question": "What is causing the 500s, and what is the right fix?",
+ "pack": {
+  "repo": "katariyaVivek/open-counselor",
+  "commit": "bbbc6ee",
+  "excerpts": [
+   {
+    "path": "apps/hub/src/runners.ts",
+    "start_line": 33,
+    "content": "interface Attachment {\n  connectedAt: number;\n  runner: string | null;\n  version?: string;\n  clis: CliInfo[];\n}\n",
+    "why": "per-connection attachment"
+   },
+   {
+    "path": "apps/hub/src/runners.ts",
+    "start_line": 95,
+    "content": "  async fetch(request: Request): Promise<Response> {\n    if (request.headers.get(\"upgrade\")?.toLowerCase() !== \"websocket\") {\n      return new Response(\"Expected a WebSocket upgrade\", { status: 426 });\n    }\n    const { 0: client, 1: server } = new WebSocketPair();\n    this.ctx.acceptWebSocket(server);\n    server.serializeAttachment({ connectedAt: Date.now(), runner: null, clis: [] } satisfies Attachment);\n    await this.ctx.storage.setAlarm(Date.now() + HELLO_TIMEOUT_MS + 1000);\n    return new Response(null, { status: 101, webSocket: client });\n  }\n\n  /** Closes sockets that never authenticated. */\n  async alarm(): Promise<void> {\n    for (const ws of this.ctx.getWebSockets()) {\n      const a = ws.deserializeAttachment() as Attachment;\n      if (!a.runner && Date.now() - a.connectedAt > HELLO_TIMEOUT_MS) ws.close(4001, \"authentication timeout\");\n    }\n  }\n",
+    "why": "accepting connections"
+   },
+   {
+    "path": "apps/hub/src/runners.ts",
+    "start_line": 114,
+    "content": "  async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {\n    let msg: RunnerToHub;\n    try {\n      msg = JSON.parse(typeof raw === \"string\" ? raw : new TextDecoder().decode(raw));\n    } catch {\n      ws.close(4000, \"invalid message\");\n      return;\n    }\n    const a = ws.deserializeAttachment() as Attachment;\n\n    if (!a.runner) {\n      if (msg.type !== \"hello\") {\n        ws.close(4001, \"authenticate first\");\n        return;\n      }\n      await this.hello(ws, a, msg);\n      return;\n    }\n\n    if (msg.type === \"ping\") {\n      this.send(ws, { type: \"pong\" });\n    } else if (msg.type === \"status\") {\n      ws.serializeAttachment({ ...a, clis: sanitizeClis(msg.clis) } satisfies Attachment);\n",
+    "why": "message handling"
+   },
+   {
+    "path": "apps/hub/src/runners.ts",
+    "start_line": 154,
+    "content": "  private async hello(ws: WebSocket, a: Attachment, msg: Extract<RunnerToHub, { type: \"hello\" }>): Promise<void> {\n    if (msg.protocol !== RUNNER_PROTOCOL_VERSION) {\n      ws.close(4002, `unsupported protocol ${msg.protocol}; hub speaks ${RUNNER_PROTOCOL_VERSION}`);\n      return;\n    }\n    const token = String(msg.token ?? \"\");\n    let runner: string | null = null;\n    for (const [envToken, name] of parseRunnerTokens(this.env.RUNNER_TOKENS)) {\n      if ((await safeEqual(token, envToken)) && runner === null) runner = name;\n    }\n    runner ??= await runnerNameForToken(this.env.DB, token).catch(() => null);\n    if (!runner) {\n      ws.close(4001, \"invalid runner token\");\n      return;\n    }\n    // One connection per runner name: a reconnect replaces the stale socket.\n    for (const other of this.authed()) if (other.a.runner === runner && other.ws !== ws) other.ws.close(4003, \"replaced by a newer connection\");\n    const clis = sanitizeClis(msg.clis);\n    ws.serializeAttachment({ ...a, runner, version: String(msg.version ?? \"\").slice(0, 20), clis } satisfies Attachment);\n    this.send(ws, { type: \"welcome\", runner });\n  }\n",
+    "why": "hello"
+   },
+   {
+    "path": "apps/hub/src/runners.ts",
+    "start_line": 249,
+    "content": "  private authed(): Array<{ ws: WebSocket; a: Attachment }> {\n    return this.ctx\n      .getWebSockets()\n      .map((ws) => ({ ws, a: ws.deserializeAttachment() as Attachment }))\n      .filter((x) => x.a.runner);\n  }\n\n  /** Connected runners and what each offers. */\n  async online(): Promise<OnlineRunner[]> {\n    return this.authed().map(({ a }) => ({ runner: a.runner!, version: a.version ?? \"\", connectedAt: a.connectedAt, clis: a.clis }));\n  }\n\n",
+    "why": "online runners"
+   },
+   {
+    "path": "apps/hub/src/counselors/registry.ts",
+    "start_line": 66,
+    "content": "function availability(env: HubEnv, c: CounselorConfig, runners: OnlineRunner[]): string | undefined {\n  if (c.source === \"runner\") {\n    const cli = c.provider as RunnerCli;\n    const withCli = runners.filter((r) => r.clis.some((x) => x.cli === cli));\n    if (!withCli.length) return runners.length ? `No connected server has ${CLI_NAMES[cli] ?? cli}` : \"Your server is offline\";\n    const signedIn = withCli.filter((r) => r.clis.find((x) => x.cli === cli)?.loggedIn !== false);\n    if (!signedIn.length) return `${CLI_NAMES[cli] ?? cli} isn't signed in`;\n    if (c.model) {\n      const lists = signedIn.map((r) => r.clis.find((x) => x.cli === cli)!.models).filter((m) => m.length > 0);\n      if (lists.length && !lists.some((m) => m.some((x) => x.slug === c.model))) return \"This model is no longer offered\";\n    }\n    return undefined;\n  }\n",
+    "why": "availability of configured counselors"
+   }
+  ],
+  "notes": "The deployed hub is this commit; the VM runs the previous (protocol 1) runner build, not shown."
+ }
+}

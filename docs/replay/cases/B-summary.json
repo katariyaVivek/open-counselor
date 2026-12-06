@@ -1,0 +1,12 @@
+{
+ "kind": "bug",
+ "mode": "advise",
+ "wait_seconds": 0,
+ "title": "Panel login returns 403 Forbidden in real browsers but passes in tests",
+ "problem": "Open Counselor's control panel is server-rendered HTML on a Cloudflare Worker. Logging in means pasting the owner token into a form that POSTs to /panel/login; the hub then sets a signed cookie. In real browsers (iPhone Safari and desktop Chrome), submitting the correct token returns a bare 'Forbidden' page with HTTP 403. The automated tests, which post the form with fetch inside the Workers test runtime, log in fine. The token is definitely correct.",
+ "context": "Panel responses carry strict security headers (a Content-Security-Policy with form-action 'self', X-Frame-Options DENY, a Referrer-Policy, nosniff, no-store). POSTs are checked to be same-origin on top of SameSite=Strict cookies. A wrong token returns the login page with 'That token didn't match.' and status 401, not 403.",
+ "evidence": "POST https://open-counselor-hub.<sub>.workers.dev/panel/login\nStatus: 403 Forbidden\nResponse body: Forbidden\n(Chrome DevTools, Network tab)",
+ "attempts": "Rotated the panel token and redeployed: still 403. Tried a private window with no extensions: still 403. Checked the token is 64 hex characters (the minimum is 32).",
+ "constraints": "Keep the same-origin protection and the strict headers; no JavaScript in the panel.",
+ "question": "Why do real browsers get 403 on login, and what is the right fix?"
+}
