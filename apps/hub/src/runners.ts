@@ -247,10 +247,22 @@ export class RunnerHub extends DurableObject<HubEnv> {
   }
 
   private authed(): Array<{ ws: WebSocket; a: Attachment }> {
-    return this.ctx
-      .getWebSockets()
-      .map((ws) => ({ ws, a: ws.deserializeAttachment() as Attachment }))
-      .filter((x) => x.a.runner);
+    const out: Array<{ ws: WebSocket; a: Attachment }> = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment() as Attachment | null;
+      if (!a?.runner) continue;
+      if (!Array.isArray(a.clis)) {
+        // A connection made under an older protocol survived a deploy.
+        try {
+          ws.close(4002, `hub updated to protocol ${RUNNER_PROTOCOL_VERSION}; update the runner`);
+        } catch {
+          // already closing
+        }
+        continue;
+      }
+      out.push({ ws, a });
+    }
+    return out;
   }
 
   /** Connected runners and what each offers. */
