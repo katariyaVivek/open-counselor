@@ -80,6 +80,75 @@ describe("API keys", () => {
     expect(await (await p.get("/panel/connections")).text()).not.toContain("••••WXYZ");
   });
 
+  it("adds a custom OpenAI-compatible provider, lists its models, and answers with its key and effort", async () => {
+    const CUSTOM_KEY = "sk-custom-0123456789-LMNO";
+    const calls: Array<{ url: string; auth: string | null; body: any }> = [];
+    const real = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const req = new Request(input as RequestInfo, init);
+      if (!req.url.startsWith("https://llm.example.com/")) return real(input as RequestInfo, init);
+      calls.push({ url: req.url, auth: req.headers.get("authorization"), body: req.method === "POST" ? await req.json() : null });
+      if (req.headers.get("authorization") !== `Bearer ${CUSTOM_KEY}`) return Response.json({ error: { message: "Invalid API Key" } }, { status: 401 });
+      if (req.url === "https://llm.example.com/v1/models") return Response.json({ object: "list", data: [{ id: "big-model" }, { id: "small-model" }] });
+      return Response.json({ choices: [{ message: { content: "<think>hmm</think>Custom counsel: test it first." }, finish_reason: "stop" }], usage: { prompt_tokens: 7, completion_tokens: 4 } });
+    });
+    const p = await panel();
+
+    expect(flashOf(await p.post("/panel/connections/custom", { label: "Mine", base_url: "http://llm.example.com/v1", key: CUSTOM_KEY }))).toContain("must be a full https://");
+    expect(flashOf(await p.post("/panel/connections/custom", { label: "Mine", base_url: "https://llm.example.com/v1", key: "sk-wrong-key-000000" }))).toContain("Mine refused the key");
+
+    const ok = await p.post("/panel/connections/custom", { label: "Mine", base_url: "https://llm.example.com/v1/", key: CUSTOM_KEY });
+    expect(flashOf(ok)).toContain("Mine saved. 2 models available");
+    const source = decodeURIComponent((ok.headers.get("location") ?? "").split("source=")[1].split("&")[0]);
+    const row = await db.prepare("SELECT * FROM api_keys WHERE provider = 'custom'").first<{ base_url: string; hint: string }>();
+    expect(row).toMatchObject({ base_url: "https://llm.example.com/v1", hint: "LMNO" });
+    expect(JSON.stringify(row)).not.toContain(CUSTOM_KEY);
+
+    const addPage = await (await p.get(`/panel/council/add?source=${encodeURIComponent(source)}`)).text();
+    expect(addPage).toContain("big-model");
+    expect(addPage).toContain("Type a model id");
+    expect(await (await p.get("/panel/connections")).text()).toContain("custom · llm.example.com · ••••LMNO");
+
+    expect(flashOf(await p.post("/panel/council/add", { source, model: "big-model", effort: "high", in_default: "0" }))).toContain("big-model-high");
+    // A model id it doesn't list can be typed in.
+    expect(flashOf(await p.post("/panel/council/add", { source, model: "unlisted-model", effort: "", in_default: "0" }))).toContain("unlisted-model");
+    expect(flashOf(await p.post("/panel/council/add", { source, model: "big-model", effort: "ultra", in_default: "0" }))).toContain("doesn't support");
+
+    const client = await mcp();
+    const res = await client.callTool({ name: "convene", arguments: { ...kase, counselors: ["big-model-high", "mock-a"], wait_seconds: 20 } });
+    const s = res.structuredContent as Structured;
+    expect(s.opinions.find((o) => o.counselor === "big-model-high")).toMatchObject({ kind: "opinion", content: "Custom counsel: test it first.", model: "big-model · high" });
+    const chat = calls.find((c) => c.url === "https://llm.example.com/v1/chat/completions")!;
+    expect(chat.auth).toBe(`Bearer ${CUSTOM_KEY}`);
+    expect(chat.body).toMatchObject({ model: "big-model", reasoning_effort: "high" });
+  });
+
+  it("accepts a keyless custom provider that doesn't list models", async () => {
+    const calls: Array<{ url: string; auth: string | null }> = [];
+    const real = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const req = new Request(input as RequestInfo, init);
+      if (!req.url.startsWith("https://selfhosted.example.org/")) return real(input as RequestInfo, init);
+      calls.push({ url: req.url, auth: req.headers.get("authorization") });
+      if (req.url.endsWith("/models")) return new Response("not found", { status: 404 });
+      return Response.json({ choices: [{ message: { content: "Self-hosted says hi." } }] });
+    });
+    const p = await panel();
+    const ok = await p.post("/panel/connections/custom", { label: "Home box", base_url: "https://selfhosted.example.org/api/v1", key: "" });
+    expect(flashOf(ok)).toContain("Couldn't list its models");
+    const source = decodeURIComponent((ok.headers.get("location") ?? "").split("source=")[1].split("&")[0]);
+    const page = await (await p.get(`/panel/council/add?source=${encodeURIComponent(source)}`)).text();
+    expect(page).toContain("Couldn't list models");
+    expect(page).toContain("Type a model id");
+    expect(flashOf(await p.post("/panel/council/add", { source, model: "qwen3:32b", effort: "", in_default: "0" }))).toContain("qwen3");
+    const id = (await db.prepare("SELECT id FROM counselor_configs WHERE model = 'qwen3:32b'").first<{ id: string }>())!.id;
+
+    const client = await mcp();
+    const res = await client.callTool({ name: "convene", arguments: { ...kase, counselors: [id, "mock-a"], wait_seconds: 20 } });
+    expect((res.structuredContent as Structured).opinions.find((o) => o.counselor === id)?.content).toBe("Self-hosted says hi.");
+    expect(calls.find((c) => c.url.endsWith("/chat/completions"))?.auth).toBeNull();
+  });
+
   it("makes readable counselor ids", () => {
     expect(counselorIdBase("openrouter", "openai/gpt-oss-120b:free", "high")).toBe("gpt-oss-120b-free-high");
     expect(counselorIdBase("codex", null, null)).toBe("codex-default");

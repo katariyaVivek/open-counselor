@@ -1,6 +1,6 @@
 import type { ChatMessage, CliModel, Counselor, CounselorReply } from "@open-counselor/core";
 import { stripReasoning } from "@open-counselor/core";
-import type { ApiProvider } from "../config-store.js";
+import type { ApiCredential, ApiProvider } from "../config-store.js";
 import { toGeminiRequest } from "./gemini.js";
 import { workersAiCounselor } from "./workers-ai.js";
 
@@ -13,16 +13,23 @@ import { workersAiCounselor } from "./workers-ai.js";
 export interface ProviderInfo {
   id: ApiProvider;
   name: string;
+  /** A key is required (custom providers may run without one). */
   needsKey: boolean;
+  /** Set up from the API keys form (everything but Workers AI). */
+  viaKeyForm: boolean;
   keyUrl?: string;
   keyHint: string;
 }
+
+/** Efforts offered for custom models; sent as `reasoning_effort`, which not every model accepts. */
+export const CUSTOM_EFFORTS = ["low", "medium", "high"];
 
 export const PROVIDERS: Record<ApiProvider, ProviderInfo> = {
   gemini: {
     id: "gemini",
     name: "Google Gemini",
     needsKey: true,
+    viaKeyForm: true,
     keyUrl: "https://aistudio.google.com/apikey",
     keyHint: "Free key from Google AI Studio",
   },
@@ -30,6 +37,7 @@ export const PROVIDERS: Record<ApiProvider, ProviderInfo> = {
     id: "openrouter",
     name: "OpenRouter",
     needsKey: true,
+    viaKeyForm: true,
     keyUrl: "https://openrouter.ai/settings/keys",
     keyHint: "Many models, including free ones",
   },
@@ -37,6 +45,7 @@ export const PROVIDERS: Record<ApiProvider, ProviderInfo> = {
     id: "openai",
     name: "OpenAI API",
     needsKey: true,
+    viaKeyForm: true,
     keyUrl: "https://platform.openai.com/api-keys",
     keyHint: "Pay-as-you-go API credits (separate from ChatGPT)",
   },
@@ -44,9 +53,20 @@ export const PROVIDERS: Record<ApiProvider, ProviderInfo> = {
     id: "workers-ai",
     name: "Cloudflare Workers AI",
     needsKey: false,
+    viaKeyForm: false,
     keyHint: "Open models on Cloudflare's free daily allocation; no key",
   },
+  custom: {
+    id: "custom",
+    name: "Custom (OpenAI-compatible)",
+    needsKey: false,
+    viaKeyForm: true,
+    keyHint: "Any API with /chat/completions: Groq, DeepSeek, Mistral, Together, xAI, your own server",
+  },
 };
+
+/** Thrown when a provider refuses the key itself (as opposed to, say, not listing models). */
+export class KeyRejectedError extends Error {}
 
 /** Suggestions for Workers AI, which has no model-listing call on the binding. */
 export const WORKERS_AI_SUGGESTIONS: CliModel[] = [
@@ -69,12 +89,35 @@ async function readJson(res: Response): Promise<any> {
 
 function apiError(provider: string, res: Response, body: any): Error {
   const msg = body?.error?.message ?? body?.error ?? body?.message ?? res.statusText;
-  return new Error(`${PROVIDERS[provider as ApiProvider]?.name ?? provider} ${res.status}: ${String(typeof msg === "string" ? msg : JSON.stringify(msg)).slice(0, 300)}`);
+  const text = `${PROVIDERS[provider as ApiProvider]?.name ?? provider} ${res.status}: ${String(typeof msg === "string" ? msg : JSON.stringify(msg)).slice(0, 300)}`;
+  return res.status === 401 || res.status === 403 ? new KeyRejectedError(text) : new Error(text);
 }
 
-/** Models a key can use, most useful first. Throws with the provider's message if the key is bad. */
-export async function listProviderModels(provider: ApiProvider, key: string | null, fetchImpl: typeof fetch = fetch): Promise<CliModel[]> {
+const authHeaders = (key: string | null): Record<string, string> => (key ? { authorization: `Bearer ${key}` } : {});
+
+/**
+ * Models a connection can use, most useful first. Throws with the provider's
+ * message if the key is bad (KeyRejectedError for 401/403).
+ */
+export async function listProviderModels(
+  provider: ApiProvider,
+  key: string | null,
+  fetchImpl: typeof fetch = fetch,
+  baseUrl?: string | null,
+): Promise<CliModel[]> {
   if (provider === "workers-ai") return WORKERS_AI_SUGGESTIONS;
+  if (provider === "custom") {
+    if (!baseUrl) throw new Error("This connection has no base URL.");
+    const res = await fetchImpl(`${baseUrl}/models`, { headers: authHeaders(key) });
+    const body = await readJson(res);
+    if (!res.ok) throw apiError(provider, res, body);
+    const list = (Array.isArray(body.data) ? body.data : Array.isArray(body.models) ? body.models : []) as Array<{ id?: unknown; name?: unknown }>;
+    return list
+      .map((m) => String(m.id ?? m.name ?? ""))
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b, "en", { numeric: true }))
+      .map((id) => ({ slug: id, name: id, efforts: CUSTOM_EFFORTS }));
+  }
   if (!key) throw new Error("This provider needs an API key.");
 
   if (provider === "gemini") {
@@ -128,10 +171,10 @@ export interface ApiCounselorSpec {
   label: string;
 }
 
-/** A counselor answering through a provider API. `getKey` is called per answer, so keys are decrypted only when needed. */
+/** A counselor answering through a provider API. `getCredential` is called per answer, so keys are decrypted only when needed. */
 export function apiCounselor(
   spec: ApiCounselorSpec,
-  deps: { getKey: () => Promise<string | null>; ai?: Ai; fetchImpl?: typeof fetch },
+  deps: { getCredential: () => Promise<ApiCredential | null>; ai?: Ai; fetchImpl?: typeof fetch },
 ): Counselor {
   const fetchImpl = deps.fetchImpl ?? fetch;
   return {
@@ -144,8 +187,9 @@ export function apiCounselor(
         const reply = await workersAiCounselor(deps.ai, spec.model).respond(messages, signal);
         return { ...reply, model: spec.label };
       }
-      const key = await deps.getKey();
-      if (!key) throw new Error(`the API key for ${spec.id} was removed`);
+      const cred = await deps.getCredential();
+      if (!cred || (!cred.key && PROVIDERS[spec.provider].needsKey)) throw new Error(`the API key for ${spec.id} was removed`);
+      const key = cred.key;
 
       if (spec.provider === "gemini") {
         const thinkingConfig = spec.effort
@@ -176,11 +220,13 @@ export function apiCounselor(
         if (spec.provider === "openrouter") payload.reasoning = { effort: spec.effort };
         else payload.reasoning_effort = spec.effort;
       }
-      const res = await fetchImpl(`${OPENAI_COMPAT[spec.provider]}/chat/completions`, {
+      const base = spec.provider === "custom" ? cred.baseUrl : OPENAI_COMPAT[spec.provider];
+      if (!base) throw new Error(`no base URL for ${spec.id}`);
+      const res = await fetchImpl(`${base}/chat/completions`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          authorization: `Bearer ${key}`,
+          ...authHeaders(key),
           ...(spec.provider === "openrouter" ? { "x-title": "Open Counselor" } : {}),
         },
         body: JSON.stringify(payload),

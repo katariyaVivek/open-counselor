@@ -10,7 +10,8 @@ remote MCP to convene a council of AI models. Runs on Cloudflare's free plan.
 - **Counselors**, chosen in the panel: subscription models through a server
   running the official CLI (ChatGPT via Codex, see
   [`docs/runner-oracle.md`](../../docs/runner-oracle.md)), and API models with
-  a saved key (Gemini, OpenRouter, OpenAI) or Workers AI (no key). Each with
+  a saved key (Gemini, OpenRouter, OpenAI, or any OpenAI-compatible API such as
+  Groq, DeepSeek, Mistral or your own server) or Workers AI (no key). Each with
   its own reasoning effort.
 
 ## Tools
@@ -117,6 +118,11 @@ JavaScript.
   - **API keys:** Google Gemini (free AI Studio key), OpenRouter, OpenAI. Keys
     are checked, encrypted with `KEYS_SECRET` and stored in D1; only the last 4
     characters are shown. Workers AI needs no key.
+  - **Custom providers:** any API that speaks the OpenAI chat format. Give it
+    a name, its https base URL (the part before `/chat/completions`, e.g.
+    `https://api.groq.com/openai/v1`) and a key if it needs one. Its models are
+    listed from `/models` when it offers that; otherwise type model ids by hand.
+    Effort is sent as `reasoning_effort` (low/medium/high), only if you pick one.
   - **Recent changes:** every settings change, recorded append-only (never key
     values).
 - **Sessions:** every council with its synthesis, opinions, case and timeline.

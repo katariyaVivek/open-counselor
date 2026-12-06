@@ -3,12 +3,13 @@ import {
   addApiKey,
   addCounselorConfig,
   createRunnerToken,
-  getApiKeyValue,
+  getApiCredential,
   getCounselorConfig,
   listApiKeys,
   listConfigEvents,
   listRunnerTokens,
   moveCounselor,
+  normalizeBaseUrl,
   removeApiKey,
   removeCounselorConfig,
   revokeRunnerToken,
@@ -18,7 +19,7 @@ import {
   type ApiProvider,
 } from "../config-store.js";
 import { CLI_NAMES, counselorStatuses, MAX_COUNCIL } from "../counselors/registry.js";
-import { listProviderModels, PROVIDERS } from "../counselors/providers.js";
+import { CUSTOM_EFFORTS, KeyRejectedError, listProviderModels, PROVIDERS } from "../counselors/providers.js";
 import { onlineRunners, runnerHub } from "../counselors/runner.js";
 import { keysSecretReady } from "../crypto.js";
 import type { HubEnv } from "../env.js";
@@ -58,6 +59,7 @@ export async function handleSettings(request: Request, env: HubEnv, url: URL, pa
   if (path === "/panel/council/add") return post ? addCounselor(env, await request.formData()) : addPage(env, url);
   if (path === "/panel/connections") return post ? null : connectionsPage(env, url);
   if (path === "/panel/connections/keys" && post) return addKey(env, await request.formData());
+  if (path === "/panel/connections/custom" && post) return addCustom(env, await request.formData());
   if (path === "/panel/connections/keys/remove" && post) return removeKey(env, await request.formData());
   if (path === "/panel/connections/servers" && post) return addServer(env, url, await request.formData());
   if (path === "/panel/connections/servers/revoke" && post) return revokeServer(env, await request.formData());
@@ -77,6 +79,8 @@ interface Source {
   cli?: RunnerCli;
   provider?: ApiProvider;
   keyId?: string;
+  /** Custom providers: model ids can be typed in by hand. */
+  manual?: boolean;
   /** Why models can't be added from it right now. */
   blocked?: string;
 }
@@ -105,18 +109,33 @@ function sources(env: HubEnv, runners: OnlineRunner[], keys: ApiKeyInfo[]): Sour
     });
   }
   for (const k of keys) {
-    out.push({ key: `key:${k.id}`, kind: "api", provider: k.provider, keyId: k.id, title: PROVIDERS[k.provider]?.name ?? k.provider, subtitle: `${k.label} · ••••${k.hint}` });
+    if (k.provider === "custom") {
+      out.push({ key: `key:${k.id}`, kind: "api", provider: k.provider, keyId: k.id, manual: true, title: k.label, subtitle: customSubtitle(k) });
+    } else {
+      out.push({ key: `key:${k.id}`, kind: "api", provider: k.provider, keyId: k.id, title: PROVIDERS[k.provider]?.name ?? k.provider, subtitle: `${k.label} · ••••${k.hint}` });
+    }
   }
   if (env.AI) out.push({ key: "provider:workers-ai", kind: "api", provider: "workers-ai", title: PROVIDERS["workers-ai"].name, subtitle: "free daily allocation, no key" });
   return out;
 }
 
+function customSubtitle(k: ApiKeyInfo): string {
+  let host = k.baseUrl ?? "";
+  try {
+    host = new URL(k.baseUrl ?? "").host;
+  } catch {}
+  return `custom · ${host}${k.hint ? ` · ••••${k.hint}` : " · no key"}`;
+}
+
 async function modelsFor(env: HubEnv, source: Source, runners: OnlineRunner[]): Promise<CliModel[]> {
   if (source.kind === "runner") return runnerModels(runners, source.cli!);
-  const key = source.keyId && keysSecretReady(env.KEYS_SECRET) ? await getApiKeyValue(env.DB, env.KEYS_SECRET, source.keyId) : null;
-  if (source.keyId && !key) throw new Error("This key can't be read. Is the hub's KEYS_SECRET set?");
-  return listProviderModels(source.provider!, key);
+  const cred = source.keyId && keysSecretReady(env.KEYS_SECRET) ? await getApiCredential(env.DB, env.KEYS_SECRET, source.keyId) : null;
+  if (source.keyId && !cred) throw new Error("This key can't be read. Is the hub's KEYS_SECRET set?");
+  return listProviderModels(source.provider!, cred?.key || null, fetch, cred?.baseUrl);
 }
+
+/** A model typed in by hand for a custom provider. */
+const manualModel = (slug: string): CliModel => ({ slug, name: slug, efforts: CUSTOM_EFFORTS });
 
 // ---------- Council ----------
 
@@ -268,9 +287,26 @@ async function addPage(env: HubEnv, url: URL): Promise<Response> {
         </form>
       </div>`;
     };
+    const manualForm = selected.manual
+      ? html`<div class="card">
+          <div class="turn-head"><strong>Type a model id</strong><span class="small muted">exactly as the provider names it</span></div>
+          <form class="controls" method="post" action="/panel/council/add">
+            <input type="hidden" name="source" value="${selected.key}">
+            <input type="text" name="model" required maxlength="80" placeholder="e.g. llama-3.3-70b-versatile" aria-label="Model id">
+            <select name="effort" aria-label="Reasoning effort">
+              <option value="">No effort setting</option>
+              ${CUSTOM_EFFORTS.map((e) => html`<option value="${e}">${e}</option>`)}
+            </select>
+            <button class="small" name="in_default" value="1">Add to default council</button>
+            <button class="small ghost" name="in_default" value="0">Add, on request only</button>
+          </form>
+          <p class="small muted">Effort is sent as <code>reasoning_effort</code>; pick one only if the model supports it, or its answers will fail.</p>
+        </div>`
+      : "";
     body = html`
       <p class="muted"><b>${selected.title}</b> · ${selected.subtitle}. Add the same model more than once with different efforts if you like; each becomes its own counselor.</p>
       ${error ? html`<p class="notice">Couldn't list models: ${error}</p>` : ""}
+      ${manualForm}
       ${models.length > 12
         ? html`<form class="search" method="get" action="/panel/council/add">
             <input type="hidden" name="source" value="${selected.key}">
@@ -304,8 +340,10 @@ async function addCounselor(env: HubEnv, form: FormData): Promise<Response> {
     try {
       model = (await modelsFor(env, source, runners)).find((m) => m.slug === slug);
     } catch (err) {
-      return there(`Couldn't check the model: ${err instanceof Error ? err.message : err}`);
+      // Custom providers may not list models (or may list only some); typed ids are accepted.
+      if (!source.manual) return there(`Couldn't check the model: ${err instanceof Error ? err.message : err}`);
     }
+    if (!model && source.manual) model = manualModel(slug);
     if (!model) return there(`${slug} isn't offered by ${source.title} anymore.`);
   }
   if (effort !== null && !(model?.efforts ?? []).includes(effort)) return there(`That model doesn't support "${effort}" effort.`);
@@ -389,7 +427,9 @@ async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Resp
       ${secretOk ? "" : html`<p class="notice">The hub's <code>KEYS_SECRET</code> isn't set, so keys can't be stored yet.</p>`}
       ${keys.map(
         (k) => html`<div class="card"><div class="controls" style="justify-content:space-between;margin:0">
-          <span><b>${PROVIDERS[k.provider]?.name ?? k.provider}</b> · ${k.label} <span class="small muted">••••${k.hint} · added ${timeAgo(k.createdAt)}</span></span>
+          ${k.provider === "custom"
+            ? html`<span><b>${k.label}</b> <span class="small muted">${customSubtitle(k)} · added ${timeAgo(k.createdAt)}</span></span>`
+            : html`<span><b>${PROVIDERS[k.provider]?.name ?? k.provider}</b> · ${k.label} <span class="small muted">••••${k.hint} · added ${timeAgo(k.createdAt)}</span></span>`}
           <span class="controls" style="margin:0">
             <a class="button small ghost" href="/panel/council/add?source=${encodeURIComponent(`key:${k.id}`)}">Pick models</a>
             <form method="post" action="/panel/connections/keys/remove"><input type="hidden" name="id" value="${k.id}"><button class="small danger">Remove</button></form>
@@ -408,6 +448,17 @@ async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Resp
         <p class="small muted">Keys are checked, then stored encrypted; only the last 4 characters are ever shown. Workers AI needs no key: add its models from Council.</p>
         <p class="small">Get a key: ${KEY_PROVIDERS.map((p, i) => html`${i ? " · " : ""}<a href="${PROVIDERS[p].keyUrl}" rel="noopener noreferrer" target="_blank">${PROVIDERS[p].name}</a>`)}</p>
       </div>
+      <details class="card">
+        <summary>Add a custom provider</summary>
+        <p class="small muted">Any API that speaks the OpenAI chat format (<code>/chat/completions</code>): Groq, DeepSeek, Mistral, Together, xAI, OpenRouter-style gateways, or your own model server.</p>
+        <form class="stack" method="post" action="/panel/connections/custom">
+          <label>Name <input type="text" name="label" required maxlength="40" placeholder="e.g. Groq"></label>
+          <label>Base URL <input type="text" name="base_url" required maxlength="200" inputmode="url" placeholder="https://api.groq.com/openai/v1"></label>
+          <label>API key (if it needs one) <input type="password" name="key" autocomplete="off" placeholder="Paste the key"></label>
+          <button ${secretOk ? "" : "disabled"}>Save provider</button>
+        </form>
+        <p class="small muted">The base URL is the part before <code>/chat/completions</code>, and must be https. Examples: <code>https://api.groq.com/openai/v1</code>, <code>https://api.deepseek.com/v1</code>, <code>https://api.mistral.ai/v1</code>, <code>https://api.together.xyz/v1</code>, <code>https://api.x.ai/v1</code>. Check the provider's docs; these change. Keys are stored encrypted like the others.</p>
+      </details>
 
       ${events.length
         ? html`<h2>Recent changes</h2><div class="card"><ol class="timeline">${events.map(
@@ -434,6 +485,27 @@ async function addKey(env: HubEnv, form: FormData): Promise<Response> {
   }
   const id = await addApiKey(env.DB, env.KEYS_SECRET, { provider, label, key });
   return back(`/panel/council/add?source=${encodeURIComponent(`key:${id}`)}`, { ok: `Key saved. ${count} models available; pick the ones you want.` });
+}
+
+async function addCustom(env: HubEnv, form: FormData): Promise<Response> {
+  if (!keysSecretReady(env.KEYS_SECRET)) return back("/panel/connections", { err: "The hub's KEYS_SECRET isn't set." });
+  const label = str(form, "label", 40);
+  const baseUrl = normalizeBaseUrl(str(form, "base_url", 200));
+  const key = String(form.get("key") ?? "").trim();
+  if (!label) return back("/panel/connections", { err: "Give the provider a name." });
+  if (!baseUrl) return back("/panel/connections", { err: "The base URL must be a full https:// address, like https://api.example.com/v1." });
+  if (key && (key.length < 8 || key.length > 400 || /\s/.test(key))) return back("/panel/connections", { err: "That doesn't look like an API key." });
+  let note: string;
+  try {
+    const count = (await listProviderModels("custom", key || null, fetch, baseUrl)).length;
+    note = count ? `${count} models available; pick the ones you want.` : "It didn't list any models; type the model ids you want.";
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (err instanceof KeyRejectedError) return back("/panel/connections", { err: `${label} refused the ${key ? "key" : "request (does it need a key?)"}: ${msg}` });
+    note = `Couldn't list its models (${msg.slice(0, 200)}); type the model ids you want.`;
+  }
+  const id = await addApiKey(env.DB, env.KEYS_SECRET, { provider: "custom", label, key, baseUrl });
+  return back(`/panel/council/add?source=${encodeURIComponent(`key:${id}`)}`, { ok: `${label} saved. ${note}` });
 }
 
 async function removeKey(env: HubEnv, form: FormData): Promise<Response> {

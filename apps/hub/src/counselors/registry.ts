@@ -1,5 +1,5 @@
 import type { Counselor, RunnerCli } from "@open-counselor/core";
-import { getApiKeyValue, listCounselorConfigs, type ApiProvider, type CounselorConfig } from "../config-store.js";
+import { getApiCredential, listCounselorConfigs, type ApiProvider, type CounselorConfig } from "../config-store.js";
 import { keysSecretReady } from "../crypto.js";
 import type { HubEnv } from "../env.js";
 import type { OnlineRunner } from "../runners.js";
@@ -59,7 +59,7 @@ export function counselorFromSpec(env: HubEnv, spec: CounselorSpec): Counselor |
   if (spec.kind === "runner") return runnerCounselor(env, spec);
   return apiCounselor(spec, {
     ai: env.AI,
-    getKey: async () => (spec.keyId && keysSecretReady(env.KEYS_SECRET) ? getApiKeyValue(env.DB, env.KEYS_SECRET, spec.keyId) : null),
+    getCredential: async () => (spec.keyId && keysSecretReady(env.KEYS_SECRET) ? getApiCredential(env.DB, env.KEYS_SECRET, spec.keyId) : null),
   });
 }
 

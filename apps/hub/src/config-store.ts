@@ -7,7 +7,7 @@ import { decryptSecret, encryptSecret, randomToken, sha256Hex } from "./crypto.j
  * secret values), so the settings history stays auditable.
  */
 
-export const API_PROVIDERS = ["gemini", "openrouter", "openai", "workers-ai"] as const;
+export const API_PROVIDERS = ["gemini", "openrouter", "openai", "workers-ai", "custom"] as const;
 export type ApiProvider = (typeof API_PROVIDERS)[number];
 export type Provider = RunnerCli | ApiProvider;
 
@@ -31,8 +31,32 @@ export interface ApiKeyInfo {
   id: string;
   provider: ApiProvider;
   label: string;
+  /** Last 4 characters, or "" when the connection has no key. */
   hint: string;
+  /** For custom providers: the API's base URL, e.g. https://api.example.com/v1 */
+  baseUrl: string | null;
   createdAt: string;
+}
+
+export interface ApiCredential {
+  key: string;
+  baseUrl: string | null;
+}
+
+/**
+ * Normalizes a custom provider's base URL: https only, no credentials, query
+ * or fragment, no trailing slash. Returns null if it isn't acceptable.
+ */
+export function normalizeBaseUrl(input: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(input.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" || u.username || u.password || u.search || u.hash) return null;
+  if (!/^[a-z0-9.-]+$/i.test(u.hostname) || !u.hostname.includes(".")) return null;
+  return `${u.origin}${u.pathname.replace(/\/+$/, "")}`;
 }
 
 export interface RunnerTokenInfo {
@@ -194,26 +218,34 @@ export async function removeCounselorConfig(db: D1Database, id: string): Promise
 
 export async function listApiKeys(db: D1Database): Promise<ApiKeyInfo[]> {
   const { results } = await db
-    .prepare("SELECT id, provider, label, hint, created_at FROM api_keys ORDER BY created_at")
-    .all<{ id: string; provider: ApiProvider; label: string; hint: string; created_at: string }>();
-  return results.map((r) => ({ id: r.id, provider: r.provider, label: r.label, hint: r.hint, createdAt: r.created_at }));
+    .prepare("SELECT id, provider, label, hint, base_url, created_at FROM api_keys ORDER BY created_at")
+    .all<{ id: string; provider: ApiProvider; label: string; hint: string; base_url: string | null; created_at: string }>();
+  return results.map((r) => ({ id: r.id, provider: r.provider, label: r.label, hint: r.hint, baseUrl: r.base_url, createdAt: r.created_at }));
 }
 
-export async function addApiKey(db: D1Database, secret: string, k: { provider: ApiProvider; label: string; key: string }): Promise<string> {
+export async function addApiKey(
+  db: D1Database,
+  secret: string,
+  k: { provider: ApiProvider; label: string; key: string; baseUrl?: string | null },
+): Promise<string> {
   const id = crypto.randomUUID();
   const { ciphertext, iv } = await encryptSecret(secret, k.key);
   await db
-    .prepare("INSERT INTO api_keys (id, provider, label, ciphertext, iv, hint, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .bind(id, k.provider, k.label.slice(0, 60), ciphertext, iv, k.key.slice(-4), now())
+    .prepare("INSERT INTO api_keys (id, provider, label, ciphertext, iv, hint, base_url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, k.provider, k.label.slice(0, 60), ciphertext, iv, k.key ? k.key.slice(-4) : "", k.baseUrl ?? null, now())
     .run();
-  await recordConfigEvent(db, "key_added", id, { provider: k.provider, label: k.label.slice(0, 60) });
+  await recordConfigEvent(db, "key_added", id, { provider: k.provider, label: k.label.slice(0, 60), ...(k.baseUrl ? { base_url: k.baseUrl } : {}) });
   return id;
 }
 
-export async function getApiKeyValue(db: D1Database, secret: string, id: string): Promise<string | null> {
-  const r = await db.prepare("SELECT ciphertext, iv FROM api_keys WHERE id = ?").bind(id).first<{ ciphertext: string; iv: string }>();
+/** Decrypts a saved key (and its base URL, for custom providers). */
+export async function getApiCredential(db: D1Database, secret: string, id: string): Promise<ApiCredential | null> {
+  const r = await db
+    .prepare("SELECT ciphertext, iv, base_url FROM api_keys WHERE id = ?")
+    .bind(id)
+    .first<{ ciphertext: string; iv: string; base_url: string | null }>();
   if (!r) return null;
-  return decryptSecret(secret, r.ciphertext, r.iv);
+  return { key: await decryptSecret(secret, r.ciphertext, r.iv), baseUrl: r.base_url };
 }
 
 /** Removes a key and every counselor that used it. */
