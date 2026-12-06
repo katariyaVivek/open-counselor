@@ -15,10 +15,16 @@ const PATTERNS: Array<[string, RegExp]> = [
   ["google-key", /\bAIza[0-9A-Za-z_-]{35}\b/g],
   ["github-token", /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b/g],
   ["github-pat", /\bgithub_pat_[A-Za-z0-9_]{50,}\b/g],
+  ["stripe-key", /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g],
+  ["sendgrid-key", /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g],
+  ["npm-token", /\bnpm_[A-Za-z0-9]{36}\b/g],
+  ["huggingface-token", /\bhf_[A-Za-z0-9]{30,}\b/g],
+  ["slack-webhook", /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/[A-Za-z0-9]+/g],
   ["aws-access-key", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g],
   ["slack-token", /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g],
   ["jwt", /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g],
   ["bearer", /\b(Bearer\s+)[A-Za-z0-9._~+/-]{20,}=*/gi],
+  ["basic-auth", /\b(Basic\s+)[A-Za-z0-9+/]{16,}={0,2}/g],
   // scheme://user:password@host, e.g. a DATABASE_URL.
   ["url-password", /\b([a-z][a-z0-9+.-]{1,20}:\/\/[^\s:/@'"`]+:)([^\s@/'"`]{3,})(@)/gi],
   // key = value / key: value where the key name says "secret" (also DB_PASSWORD, AWS_SECRET_ACCESS_KEY).
@@ -51,7 +57,7 @@ export function redact(input: string): RedactionResult {
       findings.push(name);
       if (name === "url-password") return `${groups[0]}[REDACTED:url-password]@`;
       // Keep a captured prefix (e.g. "Bearer ", "api_key=") so the text still reads naturally.
-      const prefix = name === "bearer" || name === "assigned-secret" ? (groups[0] ?? "") : "";
+      const prefix = name === "bearer" || name === "basic-auth" || name === "assigned-secret" ? (groups[0] ?? "") : "";
       return `${prefix}[REDACTED:${name}]`;
     });
   }

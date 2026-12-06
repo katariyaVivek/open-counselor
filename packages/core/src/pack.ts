@@ -52,16 +52,22 @@ const PATH = /^[A-Za-z0-9._@+\-/ ()[\]]{1,300}$/;
 /** Files that hold credentials by convention; never sent, even if they look clean. */
 export function isCredentialPath(path: string): boolean {
   const name = path.split("/").pop() ?? path;
+  // Directories that hold credentials come first: .aws/.env.example is still under .aws/.
+  if (
+    /(^|\/)\.(aws|ssh|gnupg)\//.test(path) ||
+    /(^|\/)\.docker\/config\.json$/.test(path) ||
+    /(^|\/)\.kube\/config$|(^|\/)kubeconfig$/i.test(path) ||
+    /(^|\/)\.codex\/|(^|\/)\.config\/gcloud\//.test(path)
+  ) {
+    return true;
+  }
   if (/^\.env\.(example|sample|template|dist)$/i.test(name)) return false;
   return (
     /^\.env(\..+)?$/i.test(name) ||
     /^(\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.dockercfg|\.htpasswd|auth\.json|credentials(\.json)?|service-account.*\.json)$/i.test(name) ||
     /^id_(rsa|dsa|ecdsa|ed25519)$/i.test(name) ||
     /\.(pem|key|p12|pfx|jks|keystore|kdbx|tfvars|tfstate|tfstate\.backup)$/i.test(name) ||
-    /^secrets?\.(json|ya?ml|toml|env)$/i.test(name) ||
-    /(^|\/)\.(aws|ssh|gnupg|docker)\//.test(path) ||
-    /(^|\/)\.kube\/config$|(^|\/)kubeconfig$/i.test(path) ||
-    /(^|\/)\.codex\/|(^|\/)\.config\/gcloud\//.test(path)
+    /^secrets?\.(json|ya?ml|toml|env)$/i.test(name)
   );
 }
 

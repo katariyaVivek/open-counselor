@@ -183,6 +183,7 @@ against the local Workers runtime).
 | **M3.5** ✅ | Panel-managed councils: subscription sign-in through the server, encrypted API keys (Gemini, OpenRouter, OpenAI, Workers AI), model + reasoning effort per counselor, default council and order, server tokens with a one-command installer | The owner sets up and changes councils from a phone without a terminal |
 | **M3.6** ✅ | Case quality gate (case kinds with required evidence), outcome records (`record_outcome`, panel form, credit per counselor), sign-in phishing warning. Chosen by the council itself (session 144225bb) over repo clones and an Obsidian vault | Thin cases are sent back before any spend; outcomes show which counsel works |
 | **M3.7** ✅ | Case packs: excerpts with line numbers, diff and base commit shared with every counselor; credentials rejected before sharing; only a manifest kept; citations and "Evidence to fetch" in answers | Counselors judge the seeker's actual code |
+| **M3.8** ✅ | Replay test: 3 solved cases, summary-only vs pack ([results](replay/results.md)). Packs add precision, not root-cause wins; counselors mostly asked for runtime evidence. Decision: no repo clones for now; next is a follow-up round where the seeker answers "Evidence to fetch" | Data-backed decision on repo access |
 | **M5** | Budgets, seeker token management in the panel | Ready for daily use |
 
 ## What the owner needs to set up

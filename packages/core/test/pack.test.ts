@@ -133,5 +133,29 @@ describe("case packs", () => {
       const yaml = "auth:\n  client_secret: |\n    Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5\n  client_id: web";
       expect(checkPack(one("deploy/values.yaml", yaml, 10)).join()).toContain("deploy/values.yaml:12 (assigned-secret)");
     });
+
+    // Surfaced by the replay test (docs/replay/results.md).
+    it("checks credential directories before template exemptions, and lets Dockerfiles through", () => {
+      expect(isCredentialPath(".aws/.env.example")).toBe(true);
+      expect(isCredentialPath("home/.docker/config.json")).toBe(true);
+      expect(isCredentialPath(".docker/Dockerfile")).toBe(false);
+      expect(isCredentialPath("app/.env.example")).toBe(false);
+    });
+
+    it("knows more provider key formats and HTTP Basic", () => {
+      // Assembled at runtime so the source holds nothing that looks like a real key.
+      const fake = (prefix: string, n: number) => prefix + "x".repeat(n);
+      const lines = [
+        `stripe ${fake(["sk", "live", ""].join("_"), 24)}`,
+        `sendgrid ${fake("S" + "G.", 22)}.${"y".repeat(30)}`,
+        `npm ${fake("np" + "m_", 36)}`,
+        `hf ${fake("h" + "f_", 32)}`,
+        `hook https://hooks.${"slack"}.com/services/T000/B000/${"z".repeat(16)}`,
+        `Authorization: Basic ${"dXNlcjpwYXNz".repeat(2)}`,
+      ];
+      const issues = checkPack(one("notes.txt", lines.join("\n"))).join();
+      for (const k of ["stripe-key", "sendgrid-key", "npm-token", "huggingface-token", "slack-webhook", "basic-auth"]) expect(issues, k).toContain(k);
+      expect(checkPack(one("docs/auth.md", "Basic authentication is supported."))).toEqual([]);
+    });
   });
 });
