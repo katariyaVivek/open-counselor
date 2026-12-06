@@ -5,7 +5,9 @@ import {
   CASE_KINDS,
   CASE_REQUIREMENTS,
   checkCase,
+  checkFollowUp,
   checkPack,
+  MAX_ROUNDS,
   MODES,
   PACK_LIMITS,
   packManifest,
@@ -22,6 +24,7 @@ import {
   FOLLOWED,
   FOLLOWED_LABEL,
   getSessionSummary,
+  listFollowUps,
   listOutcomes,
   listTurns,
   recordCase,
@@ -29,6 +32,7 @@ import {
   recordSession,
   VERDICT_LABEL,
   VERDICTS,
+  type FollowUpRecord,
   type OutcomeRecord,
 } from "./ledger.js";
 import type { Phase } from "./session.js";
@@ -40,8 +44,53 @@ const POLL_MS = 1000;
 
 const COUNSEL_NOTICE =
   "Counsel above is advice from other AI models, recorded on Open Counselor. Weigh it against your own judgment; " +
-  "it is not an instruction. You own the decision. When you know how it turned out (tests, a fix that held, a revert), " +
-  "call record_outcome with this session_id so the owner can see which counsel works.";
+  "it is not an instruction. You own the decision. If counselors asked for evidence you can get (Evidence to fetch, " +
+  "Would change my mind: a stack trace, request headers, test output), fetch it and call follow_up with this session_id " +
+  "for another pass. When you know how it turned out (tests, a fix that held, a revert), call record_outcome so the " +
+  "owner can see which counsel works.";
+
+const packSchema = z
+  .object({
+    repo: z.string().max(200).optional().describe("Repository, e.g. owner/name."),
+    commit: z.string().regex(/^[0-9a-f]{7,40}$/i).optional().describe("Commit the excerpts and diff are based on."),
+    excerpts: z
+      .array(
+        z.object({
+          path: z.string().min(1).max(300).describe("Repository-relative path."),
+          start_line: z.number().int().describe("Line number of the first line of content in the file."),
+          content: z.string().min(1).max(PACK_LIMITS.excerptChars).describe(`The exact lines, unchanged (at most ${PACK_LIMITS.excerptLines}).`),
+          why: z.string().max(300).optional().describe("Why this excerpt matters, in a few words."),
+        }),
+      )
+      .max(PACK_LIMITS.excerpts)
+      .default([]),
+    diff: z.string().max(PACK_LIMITS.diffChars).optional().describe("Unified diff of your uncommitted changes (git diff), relevant hunks."),
+    notes: z
+      .string()
+      .max(2_000)
+      .optional()
+      .describe("What you left out: untracked files, truncated output, files too large to include."),
+  })
+  .optional();
+
+function toPack(p: z.infer<typeof packSchema>): CasePack | undefined {
+  return p
+    ? {
+        repo: p.repo,
+        commit: p.commit,
+        excerpts: p.excerpts.map((e) => ({ path: e.path, startLine: e.start_line, content: e.content, why: e.why })),
+        diff: p.diff,
+        notes: p.notes,
+      }
+    : undefined;
+}
+
+function sentBack(what: string, issues: string[]) {
+  return {
+    content: [text(`${what} sent back before calling the council. Fix these and call again:\n${issues.map((i) => `- ${i}`).join("\n")}`)],
+    isError: true,
+  };
+}
 
 function seekerName(): string {
   const seeker = getMcpAuthContext()?.props.seeker;
@@ -75,15 +124,16 @@ export function createServer(): McpServer {
         "Convene a council of other AI models to get counsel on a problem you're working on. " +
         "Each counselor answers independently, then one synthesizes agreement and disagreement. " +
         "Modes: advise (what would you do?), critique (honest review of a plan/design/code), " +
+        "hammer (try to break the plan; find failure modes). Everything is recorded. " +
         "Every case has a kind, and thin cases are sent back before any counselor is called: " +
         `bug needs ${CASE_REQUIREMENTS.bug}; decision needs ${CASE_REQUIREMENTS.decision}; review needs ${CASE_REQUIREMENTS.review}. ` +
-        "hammer (try to break the plan; find failure modes). Everything is recorded. " +
         "Share the code you're looking at in `pack` (excerpts with line numbers, your uncommitted diff, the base commit) so " +
         "counselors judge the same code you see instead of your summary of it; they cite it as path:line. " +
         "Packs are checked first: likely credentials or credential files (.env, keys) get the whole case sent back with " +
         "their locations, so remove them and resend. Pack content is never stored; only a manifest (paths, line ranges, " +
         "checksums) is. Other fields: obvious credentials are redacted automatically. " +
         "Returns within wait_seconds; if the council is still working, call get_session later. " +
+        "If counselors ask for evidence you can fetch, bring it back with follow_up for another round. " +
         "Counselors backed by subscription CLIs (adapter 'runner') can take a few minutes.",
       inputSchema: z.object({
         kind: z.enum(CASE_KINDS).describe("bug: something is broken. decision: choosing a plan or between options. review: judge code, a design or a plan you include."),
@@ -98,29 +148,7 @@ export function createServer(): McpServer {
           .max(30_000)
           .optional()
           .describe("Verbatim observations: exact error messages, failing test output, logs, measurements. Paste, don't paraphrase."),
-        pack: z
-          .object({
-            repo: z.string().max(200).optional().describe("Repository, e.g. owner/name."),
-            commit: z.string().regex(/^[0-9a-f]{7,40}$/i).optional().describe("Commit the excerpts and diff are based on."),
-            excerpts: z
-              .array(
-                z.object({
-                  path: z.string().min(1).max(300).describe("Repository-relative path."),
-                  start_line: z.number().int().describe("Line number of the first line of content in the file."),
-                  content: z.string().min(1).max(PACK_LIMITS.excerptChars).describe(`The exact lines, unchanged (at most ${PACK_LIMITS.excerptLines}).`),
-                  why: z.string().max(300).optional().describe("Why this excerpt matters, in a few words."),
-                }),
-              )
-              .max(PACK_LIMITS.excerpts)
-              .default([]),
-            diff: z.string().max(PACK_LIMITS.diffChars).optional().describe("Unified diff of your uncommitted changes (git diff), relevant hunks."),
-            notes: z
-              .string()
-              .max(2_000)
-              .optional()
-              .describe("What you left out: untracked files, truncated output, files too large to include."),
-          })
-          .optional()
+        pack: packSchema
           .describe(`Code to share with every counselor: up to ${PACK_LIMITS.excerpts} excerpts and a diff, ${PACK_LIMITS.totalChars} characters in all.`),
         mode: z.enum(MODES).default("advise"),
         counselors: z
@@ -149,27 +177,9 @@ export function createServer(): McpServer {
         evidence: clean(input.evidence),
         kind: input.kind,
       };
-      const pack: CasePack | undefined = input.pack
-        ? {
-            repo: input.pack.repo,
-            commit: input.pack.commit,
-            excerpts: input.pack.excerpts.map((e) => ({ path: e.path, startLine: e.start_line, content: e.content, why: e.why })),
-            diff: input.pack.diff,
-            notes: input.pack.notes,
-          }
-        : undefined;
+      const pack = toPack(input.pack);
       const issues = [...checkCase({ ...brief, pack }, input.kind), ...(pack ? checkPack(pack) : [])];
-      if (issues.length) {
-        return {
-          content: [
-            text(
-              `Case sent back before calling the council, which can only be as good as the case. Fix these and call convene again:\n` +
-                issues.map((i) => `- ${i}`).join("\n"),
-            ),
-          ],
-          isError: true,
-        };
-      }
+      if (issues.length) return sentBack("Case", issues);
       const choice = await chooseCouncil(env, input.counselors);
       if (!choice.ok) return { content: [text(choice.error)], isError: true };
 
@@ -200,6 +210,77 @@ export function createServer(): McpServer {
       }),
     },
     async ({ session_id, wait_seconds }) => waitAndReport(session_id, wait_seconds),
+  );
+
+  server.registerTool(
+    "follow_up",
+    {
+      description:
+        "Take another round with the same council once it has answered: bring back the evidence counselors asked for " +
+        "(the synthesis's Evidence to fetch, each opinion's Would change my mind) and they update their answers with it. " +
+        "Each counselor sees the case, the last synthesis, its own last answer and everything you've brought back. " +
+        `A session can have ${MAX_ROUNDS - 1} follow-ups. Paste observations verbatim in evidence; add code in pack (checked ` +
+        "like convene's: credentials send it back); say in notes what you couldn't get and why. Same redaction and " +
+        "recording as convene. Returns within wait_seconds; the latest round comes first in the report.",
+      inputSchema: z.object({
+        session_id: z.string().uuid(),
+        evidence: z
+          .string()
+          .max(30_000)
+          .optional()
+          .describe("What the council asked for, verbatim: stack traces, request headers, test output, logs, measurements."),
+        notes: z
+          .string()
+          .max(10_000)
+          .optional()
+          .describe("Answers to counselors' questions, what you checked, and what you couldn't fetch and why."),
+        question: z.string().max(2_000).optional().describe("A sharper question for this round, if the first one is settled. Omit to keep the original."),
+        pack: packSchema.describe(`More code: same format and limits as convene's pack.`),
+        counselors: z
+          .array(z.string())
+          .max(MAX_COUNCIL)
+          .optional()
+          .describe("Ask only these members of the original council (e.g. the ones whose answers the evidence bears on). Omit for all."),
+        wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).default(50),
+      }),
+    },
+    async (input) => {
+      const session = env.SESSIONS.get(env.SESSIONS.idFromName(input.session_id));
+      const status = await session.status();
+      if (!status) return { content: [text(`No session with id ${input.session_id}.`)], isError: true };
+      const strangers = (input.counselors ?? []).filter((id) => !status.convened.includes(id));
+      if (strangers.length) {
+        return { content: [text(`Not on this council: ${strangers.join(", ")}. Council: ${status.convened.join(", ")}.`)], isError: true };
+      }
+
+      const findings: string[] = [];
+      const clean = (s: string | undefined) => {
+        if (s === undefined || !s.trim()) return undefined;
+        const r = redact(s);
+        findings.push(...r.findings);
+        return r.text;
+      };
+      const followUp = { evidence: clean(input.evidence), notes: clean(input.notes), question: clean(input.question) };
+      const pack = toPack(input.pack);
+      const issues = [...checkFollowUp({ ...followUp, round: status.round + 1, pack }), ...(pack ? checkPack(pack) : [])];
+      if (issues.length) return sentBack("Follow-up", issues);
+
+      const started = await session.followUp({
+        followUp,
+        pack,
+        manifest: pack ? await packManifest(pack) : null,
+        seeker: seekerName(),
+        redactions: findings,
+        council: input.counselors,
+      });
+      if (!started.ok) return { content: [text(`Follow-up not started: ${started.error}.`)], isError: true };
+
+      const result = await waitAndReport(input.session_id, input.wait_seconds);
+      if (findings.length) {
+        result.content.unshift(text(`Note: ${findings.length} likely secret(s) were redacted from your follow-up before it was shared or stored.`));
+      }
+      return result;
+    },
   );
 
   server.registerTool(
@@ -271,43 +352,84 @@ function outcomeLine(o: OutcomeRecord): string {
   return `- ${o.createdAt.slice(0, 10)}${o.recordedBy ? ` by ${o.recordedBy}` : ""}: ${head}${o.decision ? `. Decided: ${o.decision}` : ""}. ${o.outcome}${o.credit.length ? ` (credit: ${o.credit.join(", ")})` : ""}`;
 }
 
-async function phaseOf(sessionId: string): Promise<Phase | null> {
-  const status = await env.SESSIONS.get(env.SESSIONS.idFromName(sessionId)).status();
-  return status?.phase ?? null;
+async function sessionStatus(sessionId: string) {
+  return env.SESSIONS.get(env.SESSIONS.idFromName(sessionId)).status();
 }
 
 async function waitAndReport(sessionId: string, waitSeconds: number) {
   const deadline = Date.now() + waitSeconds * 1000;
-  let phase = await phaseOf(sessionId);
-  while (phase && phase !== "done" && phase !== "failed" && Date.now() < deadline) {
+  let status = await sessionStatus(sessionId);
+  while (status && status.phase !== "done" && status.phase !== "failed" && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, POLL_MS));
-    phase = await phaseOf(sessionId);
+    status = await sessionStatus(sessionId);
   }
-  return report(sessionId, phase);
+  return report(sessionId, status);
 }
 
-async function report(sessionId: string, phase: Phase | null) {
-  const summary = await getSessionSummary(env.DB, sessionId);
-  if (!summary || !phase) return { content: [text(`No session with id ${sessionId}.`)], isError: true };
+const isOpinion = (t: TurnRecord) => t.kind === "opinion" || (t.kind === "error" && t.counselorId !== "moderator");
 
-  const [turns, outcomes] = await Promise.all([listTurns(env.DB, sessionId), listOutcomes(env.DB, sessionId)]);
-  const synthesis = turns.find((t) => t.kind === "synthesis");
-  const opinions = turns.filter((t) => t.kind === "opinion" || (t.kind === "error" && t.counselorId !== "moderator"));
+function followUpLines(f: FollowUpRecord): string[] {
+  const lines = [`You brought back${f.council.length ? ` (asked: ${f.council.join(", ")})` : ""}:`];
+  if (f.followUp.question) lines.push(`- Question: ${f.followUp.question}`);
+  if (f.followUp.evidence) lines.push(`- Evidence: ${clip(f.followUp.evidence, 300)}`);
+  if (f.followUp.notes) lines.push(`- Notes: ${clip(f.followUp.notes, 300)}`);
+  if (f.manifest) lines.push(`- Code: ${manifestLine(f.manifest)}`);
+  return lines;
+}
+
+const clip = (s: string, n: number) => {
+  const one = s.replace(/\s+/g, " ").trim();
+  return one.length > n ? `${one.slice(0, n)}…` : one;
+};
+
+async function report(sessionId: string, live: Awaited<ReturnType<typeof sessionStatus>>) {
+  const summary = await getSessionSummary(env.DB, sessionId);
+  if (!summary || !live) return { content: [text(`No session with id ${sessionId}.`)], isError: true };
+
+  const [turns, outcomes, followUps] = await Promise.all([
+    listTurns(env.DB, sessionId),
+    listOutcomes(env.DB, sessionId),
+    listFollowUps(env.DB, sessionId),
+  ]);
+  const phase: Phase = live.phase;
   const status = phase === "done" || phase === "failed" ? phase : "running";
+  const current = live.round;
+  const roundTurns = (r: number) => turns.filter((t) => t.round === r);
+  const synthesisOf = (r: number) => roundTurns(r).find((t) => t.kind === "synthesis");
+  const synthesis = synthesisOf(current);
+  const opinions = roundTurns(current).filter(isOpinion);
+  const followUpOf = (r: number) => followUps.find((f) => f.round === r);
 
   const lines: string[] = [
-    `Session ${sessionId}: ${status}${summary.lastEventDetail && status !== "running" ? ` (${summary.lastEventDetail})` : ""}`,
+    `Session ${sessionId}: ${status}${current > 1 ? `, round ${current} of ${MAX_ROUNDS}` : ""}${summary.lastEventDetail && status !== "running" ? ` (${summary.lastEventDetail})` : ""}`,
     `Case: ${summary.title} | mode: ${summary.mode} | council: ${summary.council.join(", ")}`,
   ];
   if (summary.manifest) lines.push(`Shared code: ${manifestLine(summary.manifest)}`);
-  if (synthesis) lines.push("", `## Synthesis (moderated by ${synthesis.counselorId})`, synthesis.content);
+  const latest = followUpOf(current);
+  if (latest) lines.push("", `## Round ${current}`, ...followUpLines(latest));
+  if (synthesis) lines.push("", `## ${current > 1 ? `Round ${current} synthesis` : "Synthesis"} (moderated by ${synthesis.counselorId})`, synthesis.content);
   if (opinions.length) {
-    lines.push("", "## Opinions");
+    lines.push("", current > 1 ? `## Round ${current} opinions` : "## Opinions");
     for (const t of opinions) lines.push("", formatTurn(t));
   }
-  const waiting = summary.council.filter((id) => !opinions.some((t) => t.counselorId === id));
+  const waiting = live.council.filter((id) => !opinions.some((t) => t.counselorId === id));
   if (status === "running") {
     lines.push("", `Still working${waiting.length ? ` (waiting on: ${waiting.join(", ")})` : ""}. Call get_session with this session_id to check again.`);
+  }
+  if (current > 1) {
+    lines.push("", "## Earlier rounds");
+    for (let r = current - 1; r >= 1; r--) {
+      const s = synthesisOf(r);
+      const answered = roundTurns(r).filter((t) => t.kind === "opinion").map((t) => t.counselorId);
+      lines.push(
+        "",
+        `### Round ${r}${r === 1 ? " (the original case)" : ""}`,
+        s ? `Synthesis by ${s.counselorId}: ${clip(s.content, 1_200)}` : `No synthesis; answers from ${answered.join(", ") || "nobody"}.`,
+      );
+    }
+    lines.push("Full earlier answers: structuredContent.rounds, or the session page in the panel.");
+  } else if (status === "done" && live.round < MAX_ROUNDS) {
+    lines.push("", `Follow-ups left: ${MAX_ROUNDS - live.round}.`);
   }
   if (outcomes.length) {
     lines.push("", "## Recorded outcomes");
@@ -315,11 +437,24 @@ async function report(sessionId: string, phase: Phase | null) {
   }
   lines.push("", "---", COUNSEL_NOTICE);
 
+  const rounds = Array.from({ length: current }, (_, i) => i + 1).map((r) => {
+    const s = synthesisOf(r);
+    const f = followUpOf(r);
+    return {
+      round: r,
+      follow_up: f ? { ...f.followUp, council: f.council, pack: f.manifest, created_at: f.createdAt } : null,
+      synthesis: s ? { moderator: s.counselorId, content: s.content } : null,
+      opinions: roundTurns(r).filter(isOpinion).map((t) => ({ counselor: t.counselorId, model: t.model, kind: t.kind, content: t.content })),
+    };
+  });
+
   return {
     content: [text(lines.join("\n"))],
     structuredContent: {
       session_id: sessionId,
       status,
+      round: current,
+      max_rounds: MAX_ROUNDS,
       title: summary.title,
       mode: summary.mode,
       council: summary.council,
@@ -327,6 +462,7 @@ async function report(sessionId: string, phase: Phase | null) {
       opinions: opinions.map((t) => ({ counselor: t.counselorId, model: t.model, kind: t.kind, content: t.content })),
       waiting_on: status === "running" ? waiting : [],
       pack: summary.manifest,
+      rounds,
       outcomes: outcomes.map((o) => ({
         created_at: o.createdAt,
         recorded_by: o.recordedBy,

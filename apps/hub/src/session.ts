@@ -1,20 +1,30 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  followUpMessages,
+  followUpSynthesisMessages,
+  MAX_ROUNDS,
   opinionMessages,
   redact,
   synthesisMessages,
   type CaseBrief,
   type CasePack,
+  type ChatMessage,
   type Counselor,
+  type FollowUp,
   type Mode,
+  type PackManifest,
+  type PriorRound,
+  type TurnRecord,
 } from "@open-counselor/core";
 import { findCounselor, type CounselorSpec } from "./counselors/registry.js";
 import type { HubEnv } from "./env.js";
-import { listTurns, recordCounselor, recordEvent, recordTurn } from "./ledger.js";
+import { listTurns, recordCounselor, recordEvent, recordFollowUp, recordTurn } from "./ledger.js";
 
 export const COUNSELOR_TIMEOUT_MS = 120_000;
 const MAX_ATTEMPTS = 5;
 const PACK_CHUNK = 32_000;
+/** Shared code is kept this long after a round ends, so a follow-up can still show it, then deleted. */
+export const PACK_TTL_MS = 24 * 60 * 60 * 1000;
 
 export type Phase = "opinions" | "synthesis" | "done" | "failed";
 
@@ -22,14 +32,38 @@ export interface SessionState {
   sessionId: string;
   mode: Mode;
   brief: CaseBrief;
+  /** Who is asked in the current round, in preference order. */
   council: string[];
+  /** The council as convened; follow-up rounds ask all of it or a subset. */
+  convened?: string[];
   /** How to reach each council member, fixed when convened (model, effort, key). */
   specs?: Record<string, CounselorSpec>;
   phase: Phase;
-  /** Counselors whose round-1 turn (opinion or error) is recorded. */
+  /** Counselors whose turn (opinion or error) is recorded in the current round. */
   answered: string[];
   attempts: number;
+  /** Current round; absent means 1 (sessions from before follow-ups). */
+  round?: number;
+  /** Follow-ups so far, without their packs (those live in chunked storage). */
+  followUps?: FollowUp[];
+  /** Rounds whose pack was saved, so a pack that has since expired can be noted. */
+  packRounds?: number[];
+  /** When stored packs are deleted (epoch ms), set when a round ends. */
+  cleanupAt?: number;
 }
+
+export interface FollowUpInput {
+  /** Without its pack: passed separately, like a case's. */
+  followUp: Omit<FollowUp, "round" | "pack">;
+  pack?: CasePack;
+  manifest: PackManifest | null;
+  seeker: string;
+  redactions: string[];
+  /** A subset of the convened council; omitted means all of it. */
+  council?: string[];
+}
+
+export type FollowUpResult = { ok: true; round: number } | { ok: false; error: string };
 
 export interface StartInput {
   sessionId: string;
@@ -51,21 +85,85 @@ export class CouncilSession extends DurableObject<HubEnv> {
     const existing = await this.ctx.storage.get<SessionState>("state");
     if (existing) return; // idempotent
     const { pack, ...rest } = input;
-    const state: SessionState = { ...rest, brief: { ...rest.brief, pack: undefined }, phase: "opinions", answered: [], attempts: 0 };
-    if (pack) await this.savePack(pack);
+    const state: SessionState = {
+      ...rest,
+      brief: { ...rest.brief, pack: undefined },
+      convened: rest.council,
+      phase: "opinions",
+      answered: [],
+      attempts: 0,
+      round: 1,
+      packRounds: [],
+    };
+    if (pack) await this.savePack(state, 1, pack);
     await this.ctx.storage.put("state", state);
     await recordEvent(this.env.DB, input.sessionId, "started");
     await this.ctx.storage.setAlarm(Date.now());
   }
 
-  async status(): Promise<{ phase: Phase; answered: string[]; council: string[] } | null> {
+  async status(): Promise<{ phase: Phase; answered: string[]; council: string[]; convened: string[]; round: number } | null> {
     const s = await this.ctx.storage.get<SessionState>("state");
-    return s ? { phase: s.phase, answered: s.answered, council: s.council } : null;
+    return s
+      ? { phase: s.phase, answered: s.answered, council: s.council, convened: s.convened ?? s.council, round: s.round ?? 1 }
+      : null;
+  }
+
+  /**
+   * Starts another round once the last one is done. The ledger row goes in
+   * first: (session, round) is unique there, so if two follow-ups race, only
+   * one starts.
+   */
+  async followUp(input: FollowUpInput): Promise<FollowUpResult> {
+    const state = await this.ctx.storage.get<SessionState>("state");
+    if (!state) return { ok: false, error: "no such session" };
+    if (state.phase === "failed") return { ok: false, error: "this session failed (no counselor answered), so there is nothing to follow up on; convene a new case" };
+    if (state.phase !== "done") return { ok: false, error: "the council is still working on this session; wait for it to finish (get_session), then follow up" };
+    const round = (state.round ?? 1) + 1;
+    if (round > MAX_ROUNDS) {
+      return { ok: false, error: `this session has had its ${MAX_ROUNDS - 1} follow-up rounds; convene a new case with what you've learned` };
+    }
+    const convened = state.convened ?? state.council;
+    const council = input.council?.length ? convened.filter((id) => input.council!.includes(id)) : convened;
+    if (council.length === 0) return { ok: false, error: `none of those counselors are on this council (${convened.join(", ")})` };
+
+    const followUp: FollowUp = { ...input.followUp, round };
+    try {
+      await recordFollowUp(this.env.DB, {
+        sessionId: state.sessionId,
+        round,
+        seeker: input.seeker,
+        followUp,
+        redactions: input.redactions,
+        manifest: input.manifest,
+        council,
+      });
+    } catch {
+      return { ok: false, error: `round ${round} of this session was already started` };
+    }
+    if (input.pack) await this.savePack(state, round, input.pack);
+    Object.assign(state, {
+      convened,
+      council,
+      round,
+      followUps: [...(state.followUps ?? []), followUp],
+      phase: "opinions",
+      answered: [],
+      attempts: 0,
+      cleanupAt: undefined,
+    } satisfies Partial<SessionState>);
+    await this.ctx.storage.put("state", state);
+    await recordEvent(this.env.DB, state.sessionId, "follow_up", `round ${round}`);
+    await this.ctx.storage.setAlarm(Date.now());
+    return { ok: true, round };
   }
 
   async alarm(): Promise<void> {
     const state = await this.ctx.storage.get<SessionState>("state");
-    if (!state || state.phase === "done" || state.phase === "failed") return;
+    if (!state) return;
+    if (state.phase === "done" || state.phase === "failed") {
+      await this.cleanup();
+      return;
+    }
 
     state.attempts += 1;
     await this.ctx.storage.put("state", state);
@@ -78,35 +176,86 @@ export class CouncilSession extends DurableObject<HubEnv> {
     if (state.phase === "synthesis") await this.runSynthesis(state);
   }
 
-  /** The pack is stored in chunks (well under per-value limits) and deleted when the session ends. */
-  private async savePack(pack: CasePack): Promise<void> {
+  /**
+   * Packs are stored per round in chunks (well under per-value limits) and
+   * deleted PACK_TTL_MS after the session's last round ends.
+   */
+  private async savePack(state: SessionState, round: number, pack: CasePack): Promise<void> {
     const json = JSON.stringify(pack);
     const chunks: Record<string, string> = {};
-    for (let i = 0, n = 0; i < json.length; i += PACK_CHUNK, n++) chunks[`pack:${n}`] = json.slice(i, i + PACK_CHUNK);
-    await this.ctx.storage.put({ ...chunks, "pack:count": Object.keys(chunks).length });
+    for (let i = 0, n = 0; i < json.length; i += PACK_CHUNK, n++) chunks[`pack:${round}:${n}`] = json.slice(i, i + PACK_CHUNK);
+    await this.ctx.storage.put({ ...chunks, [`pack:${round}:count`]: Object.keys(chunks).length });
+    state.packRounds = [...new Set([...(state.packRounds ?? []), round])];
   }
 
-  private async loadBrief(state: SessionState): Promise<CaseBrief> {
-    const count = await this.ctx.storage.get<number>("pack:count");
-    if (!count) return state.brief;
-    const parts = await this.ctx.storage.get<string>(Array.from({ length: count }, (_, i) => `pack:${i}`));
-    const json = Array.from({ length: count }, (_, i) => parts.get(`pack:${i}`) ?? "").join("");
-    return { ...state.brief, pack: JSON.parse(json) as CasePack };
+  private async loadPack(round: number): Promise<CasePack | undefined> {
+    // Sessions from before follow-ups stored round 1 as pack:<n>.
+    const legacy = round === 1 && (await this.ctx.storage.get<number>(`pack:${round}:count`)) === undefined;
+    const key = (i: number | "count") => (legacy ? `pack:${i}` : `pack:${round}:${i}`);
+    const count = await this.ctx.storage.get<number>(key("count"));
+    if (!count) return undefined;
+    const parts = await this.ctx.storage.get<string>(Array.from({ length: count }, (_, i) => key(i)));
+    return JSON.parse(Array.from({ length: count }, (_, i) => parts.get(key(i)) ?? "").join("")) as CasePack;
   }
 
-  private async deletePack(): Promise<void> {
-    const count = (await this.ctx.storage.get<number>("pack:count")) ?? 0;
-    await this.ctx.storage.delete(["pack:count", ...Array.from({ length: count }, (_, i) => `pack:${i}`)]);
+  /** The case and follow-ups with whatever packs are still held, and whether any shared pack has expired. */
+  private async loadRounds(state: SessionState): Promise<{ brief: CaseBrief; followUps: FollowUp[]; packLost: boolean }> {
+    const packs = new Map<number, CasePack>();
+    for (const round of new Set([1, ...(state.packRounds ?? [])])) {
+      const pack = await this.loadPack(round);
+      if (pack) packs.set(round, pack);
+    }
+    const packLost = (state.packRounds ?? []).some((r) => !packs.has(r));
+    return {
+      brief: { ...state.brief, pack: packs.get(1) },
+      followUps: (state.followUps ?? []).map((f) => ({ ...f, pack: packs.get(f.round) })),
+      packLost,
+    };
+  }
+
+  /** Deletes stored packs once the retention time has passed and no round is running. */
+  async cleanup(now = Date.now()): Promise<boolean> {
+    const state = await this.ctx.storage.get<SessionState>("state");
+    if (state && state.phase !== "done" && state.phase !== "failed") return false;
+    if (state?.cleanupAt && now < state.cleanupAt) {
+      await this.ctx.storage.setAlarm(state.cleanupAt);
+      return false;
+    }
+    const keys = [...(await this.ctx.storage.list({ prefix: "pack:" })).keys()];
+    if (keys.length) await this.ctx.storage.delete(keys);
+    return true;
   }
 
   /** For tests: whether the session still holds pack content. */
   async holdsPack(): Promise<boolean> {
-    return (await this.ctx.storage.get<number>("pack:count")) !== undefined;
+    return (await this.ctx.storage.list({ prefix: "pack:", limit: 1 })).size > 0;
+  }
+
+  /** What the counselors said last round: its synthesis, or its answers when there was none. */
+  private priorRound(turns: TurnRecord[], round: number): PriorRound {
+    const last = turns.filter((t) => t.round === round - 1);
+    const synthesis = last.find((t) => t.kind === "synthesis");
+    return {
+      synthesis: synthesis?.content ?? null,
+      opinions: last.filter((t) => t.kind === "opinion").map((t) => ({ counselorId: t.counselorId, text: t.content })),
+    };
   }
 
   private async runOpinions(state: SessionState): Promise<void> {
+    const round = state.round ?? 1;
     const pending = state.council.filter((id) => !state.answered.includes(id));
-    const messages = opinionMessages(await this.loadBrief(state), state.mode);
+    const { brief, followUps, packLost } = await this.loadRounds(state);
+    let messagesFor: (id: string) => ChatMessage[];
+    if (round === 1) {
+      const messages = opinionMessages(brief, state.mode);
+      messagesFor = () => messages;
+    } else {
+      const turns = await listTurns(this.env.DB, state.sessionId);
+      const prior = this.priorRound(turns, round);
+      // Each counselor's own latest answer, which may be from before the last round if it sat that one out.
+      const ownLast = (id: string) => turns.filter((t) => t.round < round && t.kind === "opinion" && t.counselorId === id).at(-1)?.content ?? null;
+      messagesFor = (id) => followUpMessages(brief, state.mode, prior, followUps, ownLast(id), packLost);
+    }
 
     await Promise.all(
       pending.map(async (id) => {
@@ -114,10 +263,10 @@ export class CouncilSession extends DurableObject<HubEnv> {
         try {
           if (!counselor) throw new Error(`counselor ${id} is no longer available`);
           await recordCounselor(this.env.DB, counselor);
-          const reply = await this.ask(counselor, messages);
+          const reply = await this.ask(counselor, messagesFor(id));
           await recordTurn(this.env.DB, {
             sessionId: state.sessionId,
-            round: 1,
+            round,
             counselorId: id,
             kind: "opinion",
             content: redact(reply.text).text,
@@ -127,7 +276,7 @@ export class CouncilSession extends DurableObject<HubEnv> {
         } catch (err) {
           await recordTurn(this.env.DB, {
             sessionId: state.sessionId,
-            round: 1,
+            round,
             counselorId: id,
             kind: "error",
             content: errorMessage(err),
@@ -140,33 +289,38 @@ export class CouncilSession extends DurableObject<HubEnv> {
       }),
     );
 
-    await recordEvent(this.env.DB, state.sessionId, "round_completed", "round 1: independent opinions");
+    await recordEvent(this.env.DB, state.sessionId, "round_completed", round === 1 ? "round 1: independent opinions" : `round ${round}: follow-up opinions`);
     state.phase = "synthesis";
     await this.ctx.storage.put("state", state);
   }
 
   private async runSynthesis(state: SessionState): Promise<void> {
+    const round = state.round ?? 1;
     // Council order is preference order (strongest first), so the moderator is
     // the first counselor in that order that answered, not the fastest one.
     const rank = (id: string) => state.council.indexOf(id);
-    const opinions = (await listTurns(this.env.DB, state.sessionId))
-      .filter((t) => t.round === 1 && t.kind === "opinion")
+    const turns = await listTurns(this.env.DB, state.sessionId);
+    const opinions = turns
+      .filter((t) => t.round === round && t.kind === "opinion")
       .sort((a, b) => rank(a.counselorId) - rank(b.counselorId));
 
     if (opinions.length === 0) {
-      await this.finish(state, "failed", "no counselor produced an opinion");
+      // A follow-up where nobody answered leaves the earlier rounds standing.
+      if (round > 1) await this.finish(state, "done", `round ${round}: no counselor answered; earlier rounds stand`);
+      else await this.finish(state, "failed", "no counselor produced an opinion");
       return;
     }
     if (opinions.length === 1) {
-      await this.finish(state, "done", "single opinion; no synthesis needed");
+      await this.finish(state, "done", round === 1 ? "single opinion; no synthesis needed" : `round ${round}: single opinion; no synthesis needed`);
       return;
     }
 
-    const messages = synthesisMessages(
-      await this.loadBrief(state),
-      state.mode,
-      opinions.map((o) => ({ counselorId: o.counselorId, text: o.content })),
-    );
+    const { brief, followUps, packLost } = await this.loadRounds(state);
+    const answers = opinions.map((o) => ({ counselorId: o.counselorId, text: o.content }));
+    const messages =
+      round === 1
+        ? synthesisMessages(brief, state.mode, answers)
+        : followUpSynthesisMessages(brief, state.mode, this.priorRound(turns, round), followUps, answers, packLost);
     const errors: string[] = [];
     // Fall back to the next counselor if the moderator fails.
     for (const op of opinions) {
@@ -176,14 +330,14 @@ export class CouncilSession extends DurableObject<HubEnv> {
         const reply = await this.ask(counselor, messages);
         await recordTurn(this.env.DB, {
           sessionId: state.sessionId,
-          round: 1,
+          round,
           counselorId: counselor.id,
           kind: "synthesis",
           content: redact(reply.text).text,
           model: reply.model,
           usage: reply.usage ?? null,
         });
-        await this.finish(state, "done");
+        await this.finish(state, "done", round === 1 ? undefined : `round ${round}`);
         return;
       } catch (err) {
         errors.push(`${counselor.id}: ${errorMessage(err)}`);
@@ -191,14 +345,14 @@ export class CouncilSession extends DurableObject<HubEnv> {
     }
     await recordTurn(this.env.DB, {
       sessionId: state.sessionId,
-      round: 1,
+      round,
       counselorId: "moderator",
       kind: "error",
       content: `synthesis failed: ${errors.join("; ")}`,
       model: null,
       usage: null,
     });
-    await this.finish(state, "done", "synthesis failed; opinions available");
+    await this.finish(state, "done", round === 1 ? "synthesis failed; opinions available" : `round ${round}: synthesis failed; opinions available`);
   }
 
   private ask(counselor: Counselor, messages: Parameters<Counselor["respond"]>[0]) {
@@ -208,8 +362,10 @@ export class CouncilSession extends DurableObject<HubEnv> {
   private async finish(state: SessionState, phase: "done" | "failed", detail?: string): Promise<void> {
     await recordEvent(this.env.DB, state.sessionId, phase, detail);
     state.phase = phase;
+    // Keep shared code for a while so a follow-up round can show it again.
+    state.cleanupAt = Date.now() + PACK_TTL_MS;
     await this.ctx.storage.put("state", state);
-    await this.deletePack();
+    if (await this.holdsPack()) await this.ctx.storage.setAlarm(state.cleanupAt);
   }
 }
 

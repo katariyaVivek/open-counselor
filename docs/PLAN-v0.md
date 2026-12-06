@@ -106,7 +106,7 @@ All adapters implement one interface:
 |---|---|
 | `convene(case, mode, counselors?, budget?)` | Opens a session, returns `session_id` immediately; waits up to ~60 s and returns the synthesis if ready |
 | `get_session(session_id)` | Status, each counselor's answer so far, synthesis when done |
-| `ask(session_id, question)` | Follow-up round to the same council |
+| `follow_up(session_id, evidence, notes?, question?, pack?)` | Follow-up round to the same council (shipped in M3.9) |
 | `close(session_id, decision, reason)` | Records the seeker's decision |
 | `search_records(query)` | Past cases, decisions, outcomes |
 
@@ -184,6 +184,7 @@ against the local Workers runtime).
 | **M3.6** ✅ | Case quality gate (case kinds with required evidence), outcome records (`record_outcome`, panel form, credit per counselor), sign-in phishing warning. Chosen by the council itself (session 144225bb) over repo clones and an Obsidian vault | Thin cases are sent back before any spend; outcomes show which counsel works |
 | **M3.7** ✅ | Case packs: excerpts with line numbers, diff and base commit shared with every counselor; credentials rejected before sharing; only a manifest kept; citations and "Evidence to fetch" in answers | Counselors judge the seeker's actual code |
 | **M3.8** ✅ | Replay test: 3 solved cases, summary-only vs pack ([results](replay/results.md)). Packs add precision, not root-cause wins; counselors mostly asked for runtime evidence. Decision: no repo clones for now; next is a follow-up round where the seeker answers "Evidence to fetch" | Data-backed decision on repo access |
+| **M3.9** ✅ | Follow-up rounds: the seeker brings back what the council asked for (`follow_up`: evidence, notes, a sharper question, more code); counselors see the last synthesis and their own answer and say what the evidence settled. Up to 2 per session; packs kept 24 h for them; `follow_ups` table; panel shows rounds | Closes the gap the replay test exposed |
 | **M5** | Budgets, seeker token management in the panel | Ready for daily use |
 
 ## What the owner needs to set up

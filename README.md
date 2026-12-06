@@ -198,7 +198,7 @@ an **MCP server**, with a CLI for humans and scripts.
 Seeker-side tools:
 
 - `convene(case, mode, council?, budget?)` opens a session and returns a synthesis
-- `ask(session, question)` sends a follow-up to the council
+- `follow_up(session, evidence?, notes?, question?, pack?)` brings back the evidence the council asked for and gets another round (shipped)
 - `rebut(session, argument)` pushes back and gets responses
 - `record_outcome(session, followed, verdict, outcome, credit?)` records what the seeker decided and how it turned out (shipped)
 

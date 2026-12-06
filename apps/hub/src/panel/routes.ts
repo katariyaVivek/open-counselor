@@ -1,16 +1,18 @@
-import { redact, type TurnRecord } from "@open-counselor/core";
+import { redact, type PackManifest, type TurnRecord } from "@open-counselor/core";
 import { availableCounselors } from "../counselors/registry.js";
 import type { HubEnv } from "../env.js";
 import {
   FOLLOWED,
   FOLLOWED_LABEL,
   getSessionSummary,
+  listFollowUps,
   listOutcomes,
   listTurns,
   recordOutcome,
   VERDICT_LABEL,
   VERDICTS,
   type Followed,
+  type FollowUpRecord,
   type OutcomeRecord,
   type Verdict,
 } from "../ledger.js";
@@ -169,7 +171,7 @@ async function sessionsPage(env: HubEnv, url: URL): Promise<Response> {
               <div class="row-title">${r.title}</div>
               <div class="meta">
                 <span>${r.seeker}</span>
-                <span>${r.opinions}/${r.council.length} answered${r.errors ? html` · <span style="color:var(--bad)">${r.errors} error${r.errors > 1 ? "s" : ""}</span>` : ""}</span>
+                <span>${r.opinions}/${r.council.length} answered${r.errors ? html` · <span style="color:var(--bad)">${r.errors} error${r.errors > 1 ? "s" : ""}</span>` : ""}${r.rounds > 1 ? ` · ${r.rounds} rounds` : ""}</span>
                 <span>${formatTokens(r.tokens)} tokens</span>
               </div>
             </a>`,
@@ -202,24 +204,68 @@ function turnCard(t: TurnRecord): Raw {
   </div>`;
 }
 
+function manifestCard(m: PackManifest) {
+  return html`<div class="card">
+    ${m.repo || m.commit ? html`<p class="small muted">Base: ${m.repo ?? ""}${m.commit ? html` at <code>${m.commit}</code>` : ""}</p>` : ""}
+    <ul class="body">
+      ${m.excerpts.map(
+        (e) => html`<li><code>${e.path}:${e.startLine}-${e.endLine}</code> <span class="small muted">${e.chars} chars · sha256 ${e.sha256.slice(0, 12)}${e.why ? ` · ${e.why}` : ""}</span></li>`,
+      )}
+      ${m.diff
+        ? html`<li>Diff of ${m.diff.files.length} file(s): ${m.diff.files.map((f, i) => html`${i ? ", " : ""}<code>${f}</code>`)} <span class="small muted">${m.diff.chars} chars · sha256 ${m.diff.sha256.slice(0, 12)}</span></li>`
+        : ""}
+    </ul>
+    ${m.notes ? html`<p class="small"><b>Left out:</b> ${m.notes}</p>` : ""}
+    <p class="small muted">The code itself isn't kept: only this list and checksums, so a copy can be verified later.</p>
+  </div>`;
+}
+
+function followUpCard(f: FollowUpRecord) {
+  const u = f.followUp;
+  return html`<h2>Round ${f.round}: what the seeker brought back</h2>
+    <div class="card">
+      <div class="meta"><span>${timeAgo(f.createdAt)}</span><span>by ${f.seeker}</span><span>asked: ${f.council.join(", ")}</span></div>
+      <dl class="brief">
+        ${u.question ? html`<dt>Question</dt><dd>${u.question}</dd>` : ""}
+        ${u.notes ? html`<dt>Notes</dt><dd>${u.notes}</dd>` : ""}
+        ${u.evidence ? html`<dt>Evidence</dt><dd><pre class="copy">${u.evidence}</pre></dd>` : ""}
+      </dl>
+      ${f.redactions.length ? html`<p class="small muted">${f.redactions.length} likely secret(s) were redacted before this was shared or stored.</p>` : ""}
+    </div>
+    ${f.manifest ? html`<p class="small muted">Code added this round:</p>${manifestCard(f.manifest)}` : ""}`;
+}
+
 async function sessionPage(env: HubEnv, sessionId: string, url: URL): Promise<Response> {
   const summary = await getSessionSummary(env.DB, sessionId);
   if (!summary) {
     return page("Not found", html`<h1>Session not found</h1><p><a href="/panel">Back to sessions</a></p>`, { status: 404, nav: "sessions" });
   }
-  const [turns, extras, outcomes] = await Promise.all([
+  const [turns, extras, outcomes, followUps] = await Promise.all([
     listTurns(env.DB, sessionId),
     sessionExtras(env.DB, sessionId, summary.caseId),
     listOutcomes(env.DB, sessionId),
+    listFollowUps(env.DB, sessionId),
   ]);
   const ok = url.searchParams.get("ok")?.slice(0, 200);
   const err = url.searchParams.get("err")?.slice(0, 300);
   const status = statusFromEvent(summary.lastEvent);
-  const synthesis = turns.filter((t) => t.kind === "synthesis");
-  const opinions = turns.filter((t) => t.kind === "opinion" || (t.kind === "error" && t.counselorId !== "moderator"));
-  const moderatorErrors = turns.filter((t) => t.kind === "error" && t.counselorId === "moderator");
-  const waiting = summary.council.filter((id) => !opinions.some((t) => t.counselorId === id));
+  const latest = Math.max(1, ...followUps.map((f) => f.round), ...turns.map((t) => t.round));
+  const latestCouncil = followUps.find((f) => f.round === latest)?.council ?? summary.council;
+  const answeredNow = turns.filter((t) => t.round === latest && t.kind !== "synthesis").map((t) => t.counselorId);
+  const waiting = latestCouncil.filter((id) => !answeredNow.includes(id));
   const b = summary.brief;
+  const roundSection = (round: number) => {
+    const these = turns.filter((t) => t.round === round);
+    const synthesis = these.filter((t) => t.kind === "synthesis" || (t.kind === "error" && t.counselorId === "moderator"));
+    const opinions = these.filter((t) => t.kind === "opinion" || (t.kind === "error" && t.counselorId !== "moderator"));
+    const f = followUps.find((x) => x.round === round);
+    return html`
+      ${f ? followUpCard(f) : ""}
+      ${synthesis.length ? html`<h2>${latest > 1 ? `Round ${round} synthesis` : "Synthesis"}</h2>${synthesis.map(turnCard)}` : ""}
+      <h2>${latest > 1 ? `Round ${round} opinions` : "Opinions"}</h2>
+      ${opinions.length ? opinions.map(turnCard) : html`<div class="card muted">No opinions yet.</div>`}`;
+  };
+  const earlier = Array.from({ length: latest - 1 }, (_, i) => latest - 1 - i);
 
   return page(
     summary.title,
@@ -233,10 +279,14 @@ async function sessionPage(env: HubEnv, sessionId: string, url: URL): Promise<Re
         : ""}
       ${status === "failed" && summary.lastEventDetail ? html`<p class="notice">Failed: ${summary.lastEventDetail}</p>` : ""}
 
-      ${synthesis.length || moderatorErrors.length ? html`<h2>Synthesis</h2>${synthesis.map(turnCard)}${moderatorErrors.map(turnCard)}` : ""}
-
-      <h2>Opinions</h2>
-      ${opinions.length ? opinions.map(turnCard) : html`<div class="card muted">No opinions yet.</div>`}
+      ${latest > 1 ? html`<p class="small muted">Round ${latest} of this session: the seeker followed up with evidence the council asked for. Earlier rounds are below.</p>` : ""}
+      ${roundSection(latest)}
+      ${earlier.map(
+        (r) => html`<details class="card">
+          <summary>Round ${r}${r === 1 ? " · the original case" : " · follow-up"}</summary>
+          ${roundSection(r)}
+        </details>`,
+      )}
 
       <h2>Case</h2>
       <div class="card">
@@ -253,24 +303,7 @@ async function sessionPage(env: HubEnv, sessionId: string, url: URL): Promise<Re
           ? html`<p class="small muted">${extras.redactions.length} likely secret(s) were redacted before this case was shared or stored.</p>`
           : ""}
       </div>
-      ${summary.manifest
-        ? html`<h2>Code shared with the council</h2>
-          <div class="card">
-            ${summary.manifest.repo || summary.manifest.commit
-              ? html`<p class="small muted">Base: ${summary.manifest.repo ?? ""}${summary.manifest.commit ? html` at <code>${summary.manifest.commit}</code>` : ""}</p>`
-              : ""}
-            <ul class="body">
-              ${summary.manifest.excerpts.map(
-                (e) => html`<li><code>${e.path}:${e.startLine}-${e.endLine}</code> <span class="small muted">${e.chars} chars · sha256 ${e.sha256.slice(0, 12)}${e.why ? ` · ${e.why}` : ""}</span></li>`,
-              )}
-              ${summary.manifest.diff
-                ? html`<li>Diff of ${summary.manifest.diff.files.length} file(s): ${summary.manifest.diff.files.map((f, i) => html`${i ? ", " : ""}<code>${f}</code>`)} <span class="small muted">${summary.manifest.diff.chars} chars · sha256 ${summary.manifest.diff.sha256.slice(0, 12)}</span></li>`
-                : ""}
-            </ul>
-            ${summary.manifest.notes ? html`<p class="small"><b>Left out:</b> ${summary.manifest.notes}</p>` : ""}
-            <p class="small muted">The code itself isn't kept: only this list and checksums, so a copy can be verified later.</p>
-          </div>`
-        : ""}
+      ${summary.manifest ? html`<h2>Code shared with the council</h2>${manifestCard(summary.manifest)}` : ""}
 
       <h2 id="outcome">Outcome</h2>
       ${ok ? html`<p class="ok-note">${ok}</p>` : ""}${err ? html`<p class="notice">${err}</p>` : ""}

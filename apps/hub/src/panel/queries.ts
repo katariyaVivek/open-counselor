@@ -10,8 +10,10 @@ export interface SessionRow {
   mode: string;
   seeker: string;
   status: ListStatus;
+  /** Round 1 answers; follow-up rounds are counted in `rounds`. */
   opinions: number;
   errors: number;
+  rounds: number;
   tokens: number;
   /** Verdict of the latest recorded outcome, if any. */
   verdict: string | null;
@@ -35,8 +37,9 @@ export async function listSessions(
     .prepare(
       `SELECT s.id, s.created_at, s.council, c.title, c.mode, c.seeker,
               ${LAST_EVENT} AS last_event,
-              (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id AND t.kind = 'opinion') AS opinions,
-              (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id AND t.kind = 'error') AS errors,
+              (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id AND t.round = 1 AND t.kind = 'opinion') AS opinions,
+              (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id AND t.round = 1 AND t.kind = 'error') AS errors,
+              (SELECT COALESCE(MAX(round), 1) FROM turns t WHERE t.session_id = s.id) AS rounds,
               ${TOKENS_OF("t.session_id = s.id")} AS tokens,
               (SELECT verdict FROM outcomes o WHERE o.session_id = s.id ORDER BY o.created_at DESC, o.rowid DESC LIMIT 1) AS verdict
          FROM sessions s JOIN cases c ON c.id = s.case_id
@@ -56,6 +59,7 @@ export async function listSessions(
       last_event: string | null;
       opinions: number;
       errors: number;
+      rounds: number;
       tokens: number;
       verdict: string | null;
     }>();
@@ -69,6 +73,7 @@ export async function listSessions(
     status: statusFromEvent(r.last_event),
     opinions: r.opinions,
     errors: r.errors,
+    rounds: r.rounds,
     tokens: r.tokens,
     verdict: r.verdict,
   }));

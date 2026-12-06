@@ -1,4 +1,4 @@
-import type { CaseBrief, Counselor, Mode, PackManifest, TurnKind, TurnRecord } from "@open-counselor/core";
+import type { CaseBrief, Counselor, FollowUp, Mode, PackManifest, TurnKind, TurnRecord } from "@open-counselor/core";
 
 /**
  * The append-only ledger. Every function here INSERTs; there are no update or
@@ -45,7 +45,7 @@ export async function recordSession(
     .run();
 }
 
-export type SessionEvent = "started" | "round_completed" | "done" | "failed";
+export type SessionEvent = "started" | "round_completed" | "follow_up" | "done" | "failed";
 
 export async function recordEvent(
   db: D1Database,
@@ -180,6 +180,76 @@ export async function getSessionSummary(db: D1Database, sessionId: string): Prom
     lastEventDetail: row.last_detail,
     manifest: row.manifest ? JSON.parse(row.manifest) : null,
   };
+}
+
+export interface FollowUpRecord {
+  id: string;
+  sessionId: string;
+  round: number;
+  createdAt: string;
+  seeker: string;
+  /** Without its pack: only the manifest is kept. */
+  followUp: Omit<FollowUp, "pack">;
+  redactions: string[];
+  manifest: PackManifest | null;
+  council: string[];
+}
+
+/**
+ * Records a follow-up round. (session_id, round) is unique, so two follow-ups
+ * racing for the same round can't both start: the second insert fails.
+ */
+export async function recordFollowUp(
+  db: D1Database,
+  f: Omit<FollowUpRecord, "id" | "createdAt">,
+): Promise<string> {
+  const id = crypto.randomUUID();
+  const { evidence, notes, question } = f.followUp;
+  await db
+    .prepare(
+      "INSERT INTO follow_ups (id, session_id, round, created_at, seeker, brief_json, redactions, manifest, council) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(
+      id,
+      f.sessionId,
+      f.round,
+      now(),
+      f.seeker,
+      JSON.stringify({ round: f.round, evidence, notes, question }),
+      JSON.stringify(f.redactions),
+      f.manifest ? JSON.stringify(f.manifest) : null,
+      JSON.stringify(f.council),
+    )
+    .run();
+  return id;
+}
+
+export async function listFollowUps(db: D1Database, sessionId: string): Promise<FollowUpRecord[]> {
+  const { results } = await db
+    .prepare("SELECT * FROM follow_ups WHERE session_id = ? ORDER BY round")
+    .bind(sessionId)
+    .all<{
+      id: string;
+      session_id: string;
+      round: number;
+      created_at: string;
+      seeker: string;
+      brief_json: string;
+      redactions: string;
+      manifest: string | null;
+      council: string;
+    }>();
+  return results.map((r) => ({
+    id: r.id,
+    sessionId: r.session_id,
+    round: r.round,
+    createdAt: r.created_at,
+    seeker: r.seeker,
+    followUp: JSON.parse(r.brief_json),
+    redactions: JSON.parse(r.redactions),
+    manifest: r.manifest ? JSON.parse(r.manifest) : null,
+    council: JSON.parse(r.council),
+  }));
 }
 
 export const VERDICTS = ["helped", "partly", "no_help", "misleading"] as const;

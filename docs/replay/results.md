@@ -141,6 +141,25 @@ Per the rubric's decision rule:
   **Evidence to fetch** (stack trace, headers, test run) and the council takes
   a second pass with it. That's the gap this test exposed.
 
+## Follow-up: case A with the evidence (after M3.9)
+
+Once follow-up rounds shipped, the summary-only session for A (`85c5d5fa`) got
+a second round with what its counselors had asked for, and no code: the stack
+trace through `registry.ts:69` and the stale socket's attachment (no `clis`),
+reconstructed from the original bug.
+
+| | Round 1 (summary) | Round 2 (+ evidence) |
+|---|---|---|
+| Astra | 1 · 0.5 · 1 | 1 · 1 · 1 |
+| Sol | 1 · 0.5 · 1 | 1 · 1 · 1 |
+| Qwen | 0.5 · 0.5 · 1 | unavailable (its server returned "503 Loading model") |
+
+Both answers now named the crash site and confirmed the mechanism (a v1
+attachment, no hello after deploy). Both kept the fix on the hub, and the new
+synthesis asked for a regression test using the captured attachment. That's
+the same precision the pack gave, from evidence alone. One case, so a signal
+only.
+
 ## Limits of this test
 
 - Three cases, one run each: a signal, not a measurement. Model answers vary

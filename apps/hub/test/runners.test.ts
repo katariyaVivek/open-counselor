@@ -149,4 +149,22 @@ describe("runners and the council", () => {
     expect(fake?.content).toContain("usage limit reached");
     r.ws.close(1000, "done");
   });
+
+  it("won't start a follow-up while the council is still working", async () => {
+    const p = await panel();
+    const r = await connectRunner(TEST_RUNNER_TOKEN, { onTurn: () => {} }); // never answers
+    await r.welcome;
+    await p.post("/panel/council/add", { source: "cli:codex", model: "fake-small", effort: "low", in_default: "0" });
+    const client = await mcp();
+    const res = await client.callTool({ name: "convene", arguments: { ...kase, counselors: ["fake-small-low", "mock-a"], wait_seconds: 1 } });
+    const s = res.structuredContent as Structured & { session_id: string };
+    expect(s.status).toBe("running");
+    const f = await client.callTool({
+      name: "follow_up",
+      arguments: { session_id: s.session_id, evidence: "Error: timed out after 30s at dispatch (hub.ts:12)", wait_seconds: 0 },
+    });
+    expect(f.isError).toBe(true);
+    expect((f.content as Array<{ text: string }>)[0].text).toContain("still working");
+    r.ws.close(1000, "done");
+  });
 });

@@ -15,9 +15,18 @@ export function mockCounselors(): Counselor[] {
       const title = /# Case: (.*)/.exec(user)?.[1] ?? "untitled";
       const files = [...user.matchAll(/<file path="([^"]+)" lines="(\d+)-/g)].map((m) => `${m[1]}:${m[2]}`);
       const cites = files.length ? ` I read ${files.length} shared file(s), see ${files[0]}.` : "";
+      // Follow-up rounds: say what was seen, so tests can check each counselor got the right context.
+      const round = /(?:This is round|in round) (\d+)/.exec(messages[0]?.content ?? "")?.[1];
+      const seen = round
+        ? ` Round ${round}:${user.includes("<synthesis>") ? " read the last synthesis;" : ""}${
+            user.includes("<your-last-answer>") ? " built on my last answer;" : ""
+          }${user.includes("### Evidence") ? ` evidence starts "${/### Evidence[^\n]*\n(.*)/.exec(user)?.[1].slice(0, 40)}";` : ""}${
+            user.includes("no longer held") ? " earlier code expired;" : ""
+          }`
+        : "";
       const text = isSynthesis
-        ? `Synthesis by ${id} for "${title}": counselors weighed in. Bottom line: proceed carefully.`
-        : `${id} (${stance}) on "${title}": my advice is to ${stance === "cautious" ? "add tests first" : "ship it"}.${cites}`;
+        ? `Synthesis by ${id} for "${title}": counselors weighed in. Bottom line: proceed carefully.${seen}`
+        : `${id} (${stance}) on "${title}": my advice is to ${stance === "cautious" ? "add tests first" : "ship it"}.${cites}${seen}`;
       return { text, model: `mock/${id}`, usage: { inputTokens: user.length, outputTokens: text.length } };
     },
   });

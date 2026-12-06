@@ -1,7 +1,7 @@
 import { formatPack } from "./pack.js";
 import type { CaseBrief, ChatMessage, Mode } from "./types.js";
 
-const COMMON = `You are a counselor on Open Counselor, a council of AI models that advise other AI agents.
+export const COUNSELOR_RULES = `You are a counselor on Open Counselor, a council of AI models that advise other AI agents.
 Another AI agent (the "seeker") is working on a task and has brought you a case.
 
 Rules:
@@ -14,7 +14,7 @@ Rules:
 - End with a line starting "**Would change my mind:**" naming the specific missing evidence (a file, function, test run or measurement) that could change your answer, or "nothing missing".
 - Keep it tight: aim for under 400 words.`;
 
-const MODE_INSTRUCTIONS: Record<Mode, string> = {
+export const MODE_INSTRUCTIONS: Record<Mode, string> = {
   advise: `Mode: ADVISE.
 Answer the seeker's question with your direct recommendation: what you would do and why.
 Then list the one or two biggest risks of your recommendation.`,
@@ -47,7 +47,7 @@ export function formatCase(brief: CaseBrief): string {
 /** Messages for one counselor's independent opinion. */
 export function opinionMessages(brief: CaseBrief, mode: Mode): ChatMessage[] {
   return [
-    { role: "system", content: `${COMMON}\n\n${MODE_INSTRUCTIONS[mode]}` },
+    { role: "system", content: `${COUNSELOR_RULES}\n\n${MODE_INSTRUCTIONS[mode]}` },
     { role: "user", content: formatCase(brief) },
   ];
 }

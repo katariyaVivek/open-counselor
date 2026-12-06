@@ -3,8 +3,13 @@ import { exports, env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { TEST_TOKEN } from "./constants.js";
 import { panel } from "./helpers.js";
+import { PACK_TTL_MS, type CouncilSession } from "../src/session.js";
 
 const db = (env as unknown as { DB: D1Database }).DB;
+const sessionStub = (id: string) => {
+  const ns = (env as unknown as { SESSIONS: DurableObjectNamespace<CouncilSession> }).SESSIONS;
+  return ns.get(ns.idFromName(id));
+};
 const hub = (exports as unknown as { default: { fetch: typeof fetch } }).default;
 
 async function connect(token = TEST_TOKEN) {
@@ -61,7 +66,7 @@ describe("council sessions over MCP", () => {
   it("lists tools and counselors", async () => {
     const client = await connect();
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-    expect(tools).toEqual(["convene", "get_session", "list_counselors", "record_outcome"]);
+    expect(tools).toEqual(["convene", "follow_up", "get_session", "list_counselors", "record_outcome"]);
     const res = await client.callTool({ name: "list_counselors", arguments: {} });
     const ids = (res.structuredContent as { counselors: Array<{ id: string }> }).counselors.map((c) => c.id);
     expect(ids).toEqual(expect.arrayContaining(["mock-a", "mock-b"]));
@@ -212,7 +217,7 @@ describe("case packs", () => {
     expect(await db.prepare("SELECT COUNT(*) AS n FROM cases").first<number>("n")).toBe(before);
   });
 
-  it("shows the pack to every counselor, keeps only its manifest, and forgets the code when done", async () => {
+  it("shows the pack to every counselor, keeps only its manifest, and forgets the code a day after the session ends", async () => {
     const client = await connect();
     const res = await client.callTool({
       name: "convene",
@@ -242,8 +247,12 @@ describe("case packs", () => {
     expect(row!.brief_json).not.toContain("loadFromDb");
     expect(row!.manifest).not.toContain("map.get");
     expect(JSON.parse(row!.manifest).excerpts[0].sha256).toMatch(/^[0-9a-f]{64}$/);
-    const sessions = (env as unknown as { SESSIONS: DurableObjectNamespace<import("../src/session.js").CouncilSession> }).SESSIONS;
-    expect(await sessions.get(sessions.idFromName(s.session_id)).holdsPack()).toBe(false);
+    const stub = sessionStub(s.session_id);
+    expect(await stub.holdsPack()).toBe(true); // kept for a follow-up round
+    expect(await stub.cleanup(Date.now() + 60_000)).toBe(false);
+    expect(await stub.holdsPack()).toBe(true);
+    expect(await stub.cleanup(Date.now() + PACK_TTL_MS + 1)).toBe(true);
+    expect(await stub.holdsPack()).toBe(false);
 
     const page = await (await (await panel()).get(`/panel/s/${s.session_id}`)).text();
     expect(page).toContain("Code shared with the council");
@@ -260,6 +269,125 @@ describe("case packs", () => {
     const s = res.structuredContent as Structured;
     expect(s.status).toBe("done");
     expect(s.opinions[0].content).toContain("I read 5 shared file(s)");
+  });
+});
+
+describe("follow-up rounds", () => {
+  const trace = "TypeError: Cannot read properties of undefined (reading 'some')\n    at availability (src/registry.ts:69:20)";
+  type Rounds = Structured & {
+    round: number;
+    rounds: Array<{ round: number; follow_up: { evidence?: string; council: string[] } | null; synthesis: { content: string } | null; opinions: Array<{ counselor: string; content: string }> }>;
+  };
+  const textOf = (res: { content: unknown }) => (res.content as Array<{ text: string }>).map((c) => c.text).join("\n");
+
+  async function convened(extra: Record<string, unknown> = {}) {
+    const client = await connect();
+    const res = await client.callTool({ name: "convene", arguments: { ...baseCase, counselors: ["mock-a", "mock-b"], wait_seconds: 20, ...extra } });
+    const s = res.structuredContent as Structured;
+    expect(s.status).toBe("done");
+    return { client, id: s.session_id };
+  }
+
+  it("brings evidence back to the council, which answers with the last synthesis, its own answer and the shared code", async () => {
+    const { client, id } = await convened({
+      pack: { excerpts: [{ path: "src/registry.ts", start_line: 60, content: "export function availability(r) {\n  return r.clis.some(ok);\n}\n" }] },
+    });
+    const res = await client.callTool({
+      name: "follow_up",
+      arguments: { session_id: id, evidence: trace, notes: "From wrangler tail on the panel request.", wait_seconds: 20 },
+    });
+    expect(res.isError).toBeFalsy();
+    const s = res.structuredContent as Rounds;
+    expect(s.status).toBe("done");
+    expect(s.round).toBe(2);
+    expect(s.opinions).toHaveLength(2);
+    for (const o of s.opinions) {
+      expect(o.content).toContain("I read 1 shared file(s), see src/registry.ts:60");
+      expect(o.content).toContain(`Round 2: read the last synthesis; built on my last answer; evidence starts "TypeError: Cannot read properties of und"`);
+    }
+    expect(s.synthesis?.content).toContain("Round 2: read the last synthesis;");
+    expect(s.rounds.map((r) => r.round)).toEqual([1, 2]);
+    expect(s.rounds[0].follow_up).toBeNull();
+    expect(s.rounds[0].opinions).toHaveLength(2);
+    expect(s.rounds[1].follow_up?.evidence).toContain("registry.ts:69");
+    const t = textOf(res);
+    expect(t).toContain("round 2 of 3");
+    expect(t).toContain("## Round 2 synthesis");
+    expect(t).toContain("### Round 1 (the original case)");
+    expect(t.indexOf("## Round 2 synthesis")).toBeLessThan(t.indexOf("## Earlier rounds"));
+
+    const row = await db.prepare("SELECT round, brief_json, manifest, council FROM follow_ups WHERE session_id = ?").bind(id).first<{ round: number; brief_json: string; manifest: string | null; council: string }>();
+    expect(row).toMatchObject({ round: 2, manifest: null });
+    expect(JSON.parse(row!.council)).toEqual(["mock-a", "mock-b"]);
+    expect(JSON.parse(row!.brief_json).evidence).toContain("registry.ts:69");
+    const events = await db.prepare("SELECT event, detail FROM session_events WHERE session_id = ? ORDER BY created_at, rowid").bind(id).all<{ event: string; detail: string | null }>();
+    expect(events.results.map((e) => e.event)).toEqual(["started", "round_completed", "done", "follow_up", "round_completed", "done"]);
+
+    // get_session shows the same, and the panel groups the rounds.
+    const again = (await client.callTool({ name: "get_session", arguments: { session_id: id } })).structuredContent as Rounds;
+    expect(again.round).toBe(2);
+    const page = await (await (await panel()).get(`/panel/s/${id}`)).text();
+    expect(page).toContain("Round 2");
+    expect(page).toContain("From wrangler tail on the panel request.");
+    expect(page).toContain("at availability (src/registry.ts:69:20)");
+  });
+
+  it("asks a subset of the council, notes expired code, and stops after the last round", async () => {
+    const { client, id } = await convened({ pack: { excerpts: [{ path: "src/a.ts", start_line: 1, content: "export const a = 1;\n" }] } });
+    await sessionStub(id).cleanup(Date.now() + PACK_TTL_MS + 1);
+
+    const r2 = await client.callTool({ name: "follow_up", arguments: { session_id: id, evidence: trace, counselors: ["mock-b"], wait_seconds: 20 } });
+    const s2 = r2.structuredContent as Rounds;
+    expect(s2.opinions.map((o) => o.counselor)).toEqual(["mock-b"]);
+    expect(s2.opinions[0].content).toContain("earlier code expired;");
+    expect(s2.opinions[0].content).not.toContain("shared file(s)");
+    expect(s2.synthesis).toBeNull(); // one answer: nothing to synthesize
+
+    // Round 3 with only notes and code. mock-a sat round 2 out, so it builds on its round-1 answer, and sees round 2's answers (no synthesis).
+    const r3 = await client.callTool({
+      name: "follow_up",
+      arguments: {
+        session_id: id,
+        notes: "Couldn't reproduce locally; the panel request only fails on the deployed hub after a runner reconnects.",
+        question: "Is normalizing the attachment on read enough?",
+        pack: { excerpts: [{ path: "src/runners.ts", start_line: 250, content: "const a = ws.deserializeAttachment();\n" }] },
+        wait_seconds: 20,
+      },
+    });
+    const s3 = r3.structuredContent as Rounds;
+    expect(s3.round).toBe(3);
+    const a3 = s3.opinions.find((o) => o.counselor === "mock-a")!;
+    expect(a3.content).toContain("built on my last answer;");
+    expect(a3.content).not.toContain("read the last synthesis");
+    expect(a3.content).toContain("I read 1 shared file(s), see src/runners.ts:250");
+    expect(s3.rounds[2].follow_up).toMatchObject({ council: ["mock-a", "mock-b"] });
+    expect(JSON.parse((await db.prepare("SELECT manifest FROM follow_ups WHERE session_id = ? AND round = 3").bind(id).first<string>("manifest"))!).excerpts[0].path).toBe("src/runners.ts");
+
+    const r4 = await client.callTool({ name: "follow_up", arguments: { session_id: id, evidence: trace, wait_seconds: 0 } });
+    expect(r4.isError).toBe(true);
+    expect(textOf(r4)).toContain("has had its 2 follow-up rounds");
+  });
+
+  it("sends back follow-ups with nothing new, strangers, or credentials, recording nothing", async () => {
+    const { client, id } = await convened();
+    const thin = await client.callTool({ name: "follow_up", arguments: { session_id: id, notes: "Tried it.", wait_seconds: 0 } });
+    expect(thin.isError).toBe(true);
+    expect(textOf(thin)).toContain("Follow-up sent back");
+
+    const stranger = await client.callTool({ name: "follow_up", arguments: { session_id: id, evidence: trace, counselors: ["mock-z"], wait_seconds: 0 } });
+    expect(stranger.isError).toBe(true);
+    expect(textOf(stranger)).toContain("Not on this council: mock-z");
+
+    const leaky = await client.callTool({
+      name: "follow_up",
+      arguments: { session_id: id, evidence: trace, pack: { excerpts: [{ path: ".env", start_line: 1, content: "DEBUG=1\n" }] }, wait_seconds: 0 },
+    });
+    expect(leaky.isError).toBe(true);
+    expect(textOf(leaky)).toContain("credential files");
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM follow_ups WHERE session_id = ?").bind(id).first<number>("n")).toBe(0);
+
+    const missing = await client.callTool({ name: "follow_up", arguments: { session_id: crypto.randomUUID(), evidence: trace, wait_seconds: 0 } });
+    expect(textOf(missing)).toContain("No session with id");
   });
 });
 

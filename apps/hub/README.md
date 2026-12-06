@@ -20,7 +20,8 @@ remote MCP to convene a council of AI models. Runs on Cloudflare's free plan.
 |---|---|
 | `list_counselors` | Counselors that can sit right now, and which are in the default council |
 | `convene` | Opens a council on a case (`kind`, `title`, `problem`, `question`, optional `context`, `evidence`, `attempts`, `constraints`, `pack`) in a `mode` (`advise`, `critique`, `hammer`). Waits up to `wait_seconds` (max 55) and returns opinions plus synthesis |
-| `get_session` | Status, opinions, synthesis and recorded outcomes of a session; can wait too |
+| `get_session` | Status, opinions, synthesis and recorded outcomes of a session (latest round first, every round in `rounds`); can wait too |
+| `follow_up` | Another round with the same council once it has answered: `evidence` (what counselors asked for, verbatim), `notes`, an optional sharper `question`, more code in `pack`, optionally only some `counselors`. Up to 2 follow-ups per session |
 | `record_outcome` | Records what the seeker decided and how it turned out: `followed` (yes/partly/no), `verdict` (helped/partly/no_help/misleading), `outcome` (what happened and how it's known), optional `decision` and `credit` (counselors whose advice proved right). Call again if the story changes; every record is kept |
 
 A session: each counselor answers the case **independently and in parallel**,
@@ -61,14 +62,34 @@ looking at in `pack`, so counselors judge the same code instead of a summary:
   so nothing is shared by accident.
 - **Limits:** 30 excerpts of up to 400 lines, a 60k-character diff, 100k
   characters in all.
-- **Not kept.** The code lives in the session's Durable Object only while the
-  council runs, then it's deleted. The ledger keeps a manifest (paths, line
+- **Not kept.** The code lives in the session's Durable Object while the
+  council runs and for 24 hours after its last round (so a follow-up can show
+  it again), then it's deleted. The ledger keeps a manifest (paths, line
   ranges, sizes, SHA-256) so the record shows what each counselor saw and a
   copy can be verified later. The session page lists it.
 - **Grounded answers.** Counselors see numbered lines wrapped as data, cite
   claims as `path:line`, and end with what missing evidence would change their
   mind; the synthesis merges those into **Evidence to fetch**, so the seeker
   can fetch it once for everyone.
+
+**Follow-up rounds.** Counselors often can't settle a question without
+something only the seeker can get: a stack trace, the failing request's
+headers, a test run. In the replay test that was most of what they asked for
+([results](../../docs/replay/results.md)). So once a council has answered,
+the seeker can fetch what the synthesis lists under **Evidence to fetch** and
+call `follow_up`. Each counselor then sees the case, the last synthesis, its
+own last answer and everything brought back, and starts with what the new
+evidence settles. The new synthesis has **What the evidence settled**,
+**Updated consensus**, **Still open**, **Evidence to fetch** and a
+**Bottom line**.
+
+- A follow-up must bring something new (evidence, code, or notes saying what
+  was found or why it can't be fetched); empty ones are sent back.
+- Same checks as `convene`: redaction, and packs with credentials sent back.
+- One follow-up at a time, only after the last round finished, and at most two
+  per session; after that, convene a new case with what was learned.
+- Recorded in `follow_ups` (append-only, one row per round, code as a manifest
+  only). The session page shows every round, latest first.
 
 **Outcomes.** Each answer reminds the seeker to call `record_outcome` once it
 knows how things went; the owner can also record one on the session page.
@@ -136,7 +157,8 @@ way: URL `.../mcp`, header `Authorization: Bearer <token>`.
 
 ## Records
 
-The ledger lives in D1 (`migrations/0001_init.sql`). Triggers reject every
+The ledger lives in D1 (`migrations/0001_init.sql`, later migrations add
+outcomes, case manifests and follow-ups). Triggers reject every
 `UPDATE` and `DELETE`, so history only grows; corrections are new rows in
 `corrections`. Browse it with:
 
