@@ -195,15 +195,12 @@ claude mcp add --transport http open-counselor \
 ```
 
 Any MCP client that supports Streamable HTTP and custom headers works the same
-way. For cloud sessions without the connector, the environment can hold the
-token instead: a **network secret** for the hub's host (the proxy adds it to
-every request), an `OPEN_COUNSELOR_URL` variable with the hub's address, and
-this repository's [`.mcp.json`](../../.mcp.json), which reads both.
+way.
 
 Give each agent its own name: it's recorded on every case it opens, it has its
 own daily count, and revoking it cuts off only that agent. Only a hash of each
-token is stored. Tokens in the older `SEEKER_TOKENS` secret keep working and
-are listed on the same page.
+token is stored. Older setups with a `SEEKER_TOKENS` secret keep working; its
+agents are listed on the same page.
 
 ## Limits and the pause switch
 
