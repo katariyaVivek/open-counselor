@@ -3,6 +3,11 @@
  * Patterns are deliberately broad: a false positive costs a few characters of
  * context; a false negative leaks a credential into a permanent record.
  */
+/** A field whose name says it holds a secret. */
+export const SECRET_NAME = "(?:\\b|_)(?:api[_-]?key|secret(?:[_-]?access[_-]?key)?|token|password|passwd|access[_-]?key|client[_-]?secret)";
+/** `name = value` / `name: value`; group 1 is everything up to the value (with any opening quote), group 2 the value. */
+export const ASSIGNED_SECRET = new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*["']?)([^\\s"'\`,;]{8,})`, "gi");
+
 const PATTERNS: Array<[string, RegExp]> = [
   ["private-key", /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g],
   ["anthropic-key", /\bsk-ant-[A-Za-z0-9_-]{20,}/g],
@@ -14,12 +19,17 @@ const PATTERNS: Array<[string, RegExp]> = [
   ["slack-token", /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g],
   ["jwt", /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g],
   ["bearer", /\b(Bearer\s+)[A-Za-z0-9._~+/-]{20,}=*/gi],
-  // key = value / key: value where the key name says "secret".
-  [
-    "assigned-secret",
-    /\b((?:api[_-]?key|secret|token|password|passwd|access[_-]?key|client[_-]?secret)["']?\s*[:=]\s*["']?)([^\s"'`,;]{8,})/gi,
-  ],
+  // scheme://user:password@host, e.g. a DATABASE_URL.
+  ["url-password", /\b([a-z][a-z0-9+.-]{1,20}:\/\/[^\s:/@'"`]+:)([^\s@/'"`]{3,})(@)/gi],
+  // key = value / key: value where the key name says "secret" (also DB_PASSWORD, AWS_SECRET_ACCESS_KEY).
+  ["assigned-secret", ASSIGNED_SECRET],
 ];
+
+/** Values that stand for a secret rather than being one: placeholders, env lookups, references, calls. */
+export const PLACEHOLDER =
+  /^(?:<[^>]*>|\$\{[^}]*\}|\$[A-Za-z_]\w*|\{\{.*\}\}|%\(?\w*\)?s?|\*+|x{3,}|\.{3}|…|change[_-]?me|password|passwd|pass|secret|token|your[_-]?\w*|example\w*|dummy\w*|placeholder|redacted|\[REDACTED[^\]]*\]?)$/i;
+export const REFERENCE =
+  /^(?:process\.env|os\.environ|import\.meta\.env|env\.|getenv|secrets\.|\$|<|\{\{|\[REDACTED)|^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+[)\]]*$|^[A-Za-z_$][\w$.]*\(/;
 
 export interface RedactionResult {
   text: string;
@@ -32,8 +42,14 @@ export function redact(input: string): RedactionResult {
   let text = input;
   for (const [name, re] of PATTERNS) {
     text = text.replace(re, (...args: unknown[]) => {
-      findings.push(name);
+      const match = args[0] as string;
       const groups = args.slice(1, -2) as Array<string | undefined>;
+      if (name === "assigned-secret" || name === "url-password") {
+        const value = groups[1] ?? "";
+        if (PLACEHOLDER.test(value) || (name === "assigned-secret" && REFERENCE.test(value))) return match;
+      }
+      findings.push(name);
+      if (name === "url-password") return `${groups[0]}[REDACTED:url-password]@`;
       // Keep a captured prefix (e.g. "Bearer ", "api_key=") so the text still reads naturally.
       const prefix = name === "bearer" || name === "assigned-secret" ? (groups[0] ?? "") : "";
       return `${prefix}[REDACTED:${name}]`;

@@ -1,7 +1,20 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { getMcpAuthContext } from "agents/mcp/server";
 import { env as rawEnv } from "cloudflare:workers";
-import { CASE_KINDS, CASE_REQUIREMENTS, checkCase, MODES, redact, type CaseBrief, type TurnRecord } from "@open-counselor/core";
+import {
+  CASE_KINDS,
+  CASE_REQUIREMENTS,
+  checkCase,
+  checkPack,
+  MODES,
+  PACK_LIMITS,
+  packManifest,
+  redact,
+  type CaseBrief,
+  type CasePack,
+  type PackManifest,
+  type TurnRecord,
+} from "@open-counselor/core";
 import { z } from "zod";
 import { availableCounselors, chooseCouncil, MAX_COUNCIL } from "./counselors/registry.js";
 import type { HubEnv } from "./env.js";
@@ -65,7 +78,11 @@ export function createServer(): McpServer {
         "Every case has a kind, and thin cases are sent back before any counselor is called: " +
         `bug needs ${CASE_REQUIREMENTS.bug}; decision needs ${CASE_REQUIREMENTS.decision}; review needs ${CASE_REQUIREMENTS.review}. ` +
         "hammer (try to break the plan; find failure modes). Everything is recorded. " +
-        "Do not include secrets; obvious credentials are redacted automatically. " +
+        "Share the code you're looking at in `pack` (excerpts with line numbers, your uncommitted diff, the base commit) so " +
+        "counselors judge the same code you see instead of your summary of it; they cite it as path:line. " +
+        "Packs are checked first: likely credentials or credential files (.env, keys) get the whole case sent back with " +
+        "their locations, so remove them and resend. Pack content is never stored; only a manifest (paths, line ranges, " +
+        "checksums) is. Other fields: obvious credentials are redacted automatically. " +
         "Returns within wait_seconds; if the council is still working, call get_session later. " +
         "Counselors backed by subscription CLIs (adapter 'runner') can take a few minutes.",
       inputSchema: z.object({
@@ -81,6 +98,30 @@ export function createServer(): McpServer {
           .max(30_000)
           .optional()
           .describe("Verbatim observations: exact error messages, failing test output, logs, measurements. Paste, don't paraphrase."),
+        pack: z
+          .object({
+            repo: z.string().max(200).optional().describe("Repository, e.g. owner/name."),
+            commit: z.string().regex(/^[0-9a-f]{7,40}$/i).optional().describe("Commit the excerpts and diff are based on."),
+            excerpts: z
+              .array(
+                z.object({
+                  path: z.string().min(1).max(300).describe("Repository-relative path."),
+                  start_line: z.number().int().describe("Line number of the first line of content in the file."),
+                  content: z.string().min(1).max(PACK_LIMITS.excerptChars).describe(`The exact lines, unchanged (at most ${PACK_LIMITS.excerptLines}).`),
+                  why: z.string().max(300).optional().describe("Why this excerpt matters, in a few words."),
+                }),
+              )
+              .max(PACK_LIMITS.excerpts)
+              .default([]),
+            diff: z.string().max(PACK_LIMITS.diffChars).optional().describe("Unified diff of your uncommitted changes (git diff), relevant hunks."),
+            notes: z
+              .string()
+              .max(2_000)
+              .optional()
+              .describe("What you left out: untracked files, truncated output, files too large to include."),
+          })
+          .optional()
+          .describe(`Code to share with every counselor: up to ${PACK_LIMITS.excerpts} excerpts and a diff, ${PACK_LIMITS.totalChars} characters in all.`),
         mode: z.enum(MODES).default("advise"),
         counselors: z
           .array(z.string())
@@ -108,7 +149,16 @@ export function createServer(): McpServer {
         evidence: clean(input.evidence),
         kind: input.kind,
       };
-      const issues = checkCase(brief, input.kind);
+      const pack: CasePack | undefined = input.pack
+        ? {
+            repo: input.pack.repo,
+            commit: input.pack.commit,
+            excerpts: input.pack.excerpts.map((e) => ({ path: e.path, startLine: e.start_line, content: e.content, why: e.why })),
+            diff: input.pack.diff,
+            notes: input.pack.notes,
+          }
+        : undefined;
+      const issues = [...checkCase({ ...brief, pack }, input.kind), ...(pack ? checkPack(pack) : [])];
       if (issues.length) {
         return {
           content: [
@@ -126,10 +176,11 @@ export function createServer(): McpServer {
       const caseId = crypto.randomUUID();
       const sessionId = crypto.randomUUID();
       const council = choice.council.map((c) => c.id);
-      await recordCase(env.DB, { id: caseId, seeker: seekerName(), mode: input.mode, brief, redactions: findings });
+      const manifest = pack ? await packManifest(pack) : null;
+      await recordCase(env.DB, { id: caseId, seeker: seekerName(), mode: input.mode, brief, redactions: findings, manifest });
       await recordSession(env.DB, { id: sessionId, caseId, council });
       const specs = Object.fromEntries(choice.council.map((c) => [c.id, c.spec]));
-      await env.SESSIONS.get(env.SESSIONS.idFromName(sessionId)).start({ sessionId, mode: input.mode, brief, council, specs });
+      await env.SESSIONS.get(env.SESSIONS.idFromName(sessionId)).start({ sessionId, mode: input.mode, brief, pack, council, specs });
 
       const result = await waitAndReport(sessionId, input.wait_seconds);
       if (findings.length) {
@@ -209,6 +260,12 @@ export function createServer(): McpServer {
   return server;
 }
 
+function manifestLine(m: PackManifest): string {
+  const files = m.excerpts.map((e) => `${e.path}:${e.startLine}-${e.endLine}`);
+  if (m.diff) files.push(`diff of ${m.diff.files.length} file(s)`);
+  return `${files.join(", ") || "none"} (${m.totalChars} characters; content not stored)`;
+}
+
 function outcomeLine(o: OutcomeRecord): string {
   const head = [o.followed ? FOLLOWED_LABEL[o.followed] : null, o.verdict ? VERDICT_LABEL[o.verdict] : null].filter(Boolean).join(", ");
   return `- ${o.createdAt.slice(0, 10)}${o.recordedBy ? ` by ${o.recordedBy}` : ""}: ${head}${o.decision ? `. Decided: ${o.decision}` : ""}. ${o.outcome}${o.credit.length ? ` (credit: ${o.credit.join(", ")})` : ""}`;
@@ -242,6 +299,7 @@ async function report(sessionId: string, phase: Phase | null) {
     `Session ${sessionId}: ${status}${summary.lastEventDetail && status !== "running" ? ` (${summary.lastEventDetail})` : ""}`,
     `Case: ${summary.title} | mode: ${summary.mode} | council: ${summary.council.join(", ")}`,
   ];
+  if (summary.manifest) lines.push(`Shared code: ${manifestLine(summary.manifest)}`);
   if (synthesis) lines.push("", `## Synthesis (moderated by ${synthesis.counselorId})`, synthesis.content);
   if (opinions.length) {
     lines.push("", "## Opinions");
@@ -268,6 +326,7 @@ async function report(sessionId: string, phase: Phase | null) {
       synthesis: synthesis ? { moderator: synthesis.counselorId, content: synthesis.content } : null,
       opinions: opinions.map((t) => ({ counselor: t.counselorId, model: t.model, kind: t.kind, content: t.content })),
       waiting_on: status === "running" ? waiting : [],
+      pack: summary.manifest,
       outcomes: outcomes.map((o) => ({
         created_at: o.createdAt,
         recorded_by: o.recordedBy,

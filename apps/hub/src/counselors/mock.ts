@@ -13,9 +13,11 @@ export function mockCounselors(): Counselor[] {
       const user = messages.find((m) => m.role === "user")?.content ?? "";
       const isSynthesis = messages.some((m) => m.content.includes("moderator of an Open Counselor council"));
       const title = /# Case: (.*)/.exec(user)?.[1] ?? "untitled";
+      const files = [...user.matchAll(/<file path="([^"]+)" lines="(\d+)-/g)].map((m) => `${m[1]}:${m[2]}`);
+      const cites = files.length ? ` I read ${files.length} shared file(s), see ${files[0]}.` : "";
       const text = isSynthesis
         ? `Synthesis by ${id} for "${title}": counselors weighed in. Bottom line: proceed carefully.`
-        : `${id} (${stance}) on "${title}": my advice is to ${stance === "cautious" ? "add tests first" : "ship it"}.`;
+        : `${id} (${stance}) on "${title}": my advice is to ${stance === "cautious" ? "add tests first" : "ship it"}.${cites}`;
       return { text, model: `mock/${id}`, usage: { inputTokens: user.length, outputTokens: text.length } };
     },
   });

@@ -17,7 +17,7 @@ const len = (s: string | undefined) => (s ?? "").trim().length;
 export const CASE_REQUIREMENTS: Record<CaseKind, string> = {
   bug: "attempts (what you tried and what happened) and evidence (the exact error, failing test output or logs, pasted verbatim)",
   decision: "constraints (the hard limits any answer must respect); list the options you're weighing in problem or context",
-  review: `context: the actual code, design or plan under review (at least ${MIN_REVIEW_CONTEXT_CHARS} characters)`,
+  review: `the actual code, design or plan under review: a pack (excerpts or diff), or context of at least ${MIN_REVIEW_CONTEXT_CHARS} characters`,
 };
 
 /** Returns the problems with a case; empty means it can go to the council. */
@@ -38,8 +38,9 @@ export function checkCase(brief: CaseBrief, kind: CaseKind): string[] {
   if (kind === "decision" && len(brief.constraints) < 10) {
     issues.push("constraints is required for a decision: the hard limits any answer must respect (budget, stack, deadlines, what can't change).");
   }
-  if (kind === "review" && len(brief.context) < MIN_REVIEW_CONTEXT_CHARS) {
-    issues.push(`context is required for a review: include the actual code, design or plan to review (at least ${MIN_REVIEW_CONTEXT_CHARS} characters), not a description of it.`);
+  const packed = !!brief.pack && (brief.pack.excerpts.length > 0 || len(brief.pack.diff) > 0);
+  if (kind === "review" && !packed && len(brief.context) < MIN_REVIEW_CONTEXT_CHARS) {
+    issues.push(`context is required for a review: include the actual code (as pack excerpts or a diff) or the design or plan in context (at least ${MIN_REVIEW_CONTEXT_CHARS} characters), not a description of it.`);
   }
   return issues;
 }

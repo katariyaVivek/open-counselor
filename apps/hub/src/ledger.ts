@@ -1,4 +1,4 @@
-import type { CaseBrief, Counselor, Mode, TurnKind, TurnRecord } from "@open-counselor/core";
+import type { CaseBrief, Counselor, Mode, PackManifest, TurnKind, TurnRecord } from "@open-counselor/core";
 
 /**
  * The append-only ledger. Every function here INSERTs; there are no update or
@@ -11,16 +11,27 @@ export interface NewCase {
   id: string;
   seeker: string;
   mode: Mode;
+  /** Stored without its pack; the pack's manifest goes in its own column. */
   brief: CaseBrief;
   redactions: string[];
+  manifest?: PackManifest | null;
 }
 
 export async function recordCase(db: D1Database, c: NewCase): Promise<void> {
   await db
     .prepare(
-      "INSERT INTO cases (id, created_at, seeker, mode, title, brief_json, redactions) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO cases (id, created_at, seeker, mode, title, brief_json, redactions, manifest) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(c.id, now(), c.seeker, c.mode, c.brief.title, JSON.stringify(c.brief), JSON.stringify(c.redactions))
+    .bind(
+      c.id,
+      now(),
+      c.seeker,
+      c.mode,
+      c.brief.title,
+      JSON.stringify({ ...c.brief, pack: undefined }),
+      JSON.stringify(c.redactions),
+      c.manifest ? JSON.stringify(c.manifest) : null,
+    )
     .run();
 }
 
@@ -129,12 +140,13 @@ export interface SessionSummary {
   createdAt: string;
   lastEvent: SessionEvent | null;
   lastEventDetail: string | null;
+  manifest: PackManifest | null;
 }
 
 export async function getSessionSummary(db: D1Database, sessionId: string): Promise<SessionSummary | null> {
   const row = await db
     .prepare(
-      `SELECT s.id AS session_id, s.case_id, s.council, s.created_at, c.seeker, c.mode, c.title, c.brief_json,
+      `SELECT s.id AS session_id, s.case_id, s.council, s.created_at, c.seeker, c.mode, c.title, c.brief_json, c.manifest,
               (SELECT event  FROM session_events e WHERE e.session_id = s.id ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1) AS last_event,
               (SELECT detail FROM session_events e WHERE e.session_id = s.id ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1) AS last_detail
          FROM sessions s JOIN cases c ON c.id = s.case_id
@@ -150,6 +162,7 @@ export async function getSessionSummary(db: D1Database, sessionId: string): Prom
       mode: Mode;
       title: string;
       brief_json: string;
+      manifest: string | null;
       last_event: SessionEvent | null;
       last_detail: string | null;
     }>();
@@ -165,6 +178,7 @@ export async function getSessionSummary(db: D1Database, sessionId: string): Prom
     createdAt: row.created_at,
     lastEvent: row.last_event,
     lastEventDetail: row.last_detail,
+    manifest: row.manifest ? JSON.parse(row.manifest) : null,
   };
 }
 

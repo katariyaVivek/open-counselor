@@ -19,7 +19,7 @@ remote MCP to convene a council of AI models. Runs on Cloudflare's free plan.
 | Tool | What it does |
 |---|---|
 | `list_counselors` | Counselors that can sit right now, and which are in the default council |
-| `convene` | Opens a council on a case (`kind`, `title`, `problem`, `question`, optional `context`, `evidence`, `attempts`, `constraints`) in a `mode` (`advise`, `critique`, `hammer`). Waits up to `wait_seconds` (max 55) and returns opinions plus synthesis |
+| `convene` | Opens a council on a case (`kind`, `title`, `problem`, `question`, optional `context`, `evidence`, `attempts`, `constraints`, `pack`) in a `mode` (`advise`, `critique`, `hammer`). Waits up to `wait_seconds` (max 55) and returns opinions plus synthesis |
 | `get_session` | Status, opinions, synthesis and recorded outcomes of a session; can wait too |
 | `record_outcome` | Records what the seeker decided and how it turned out: `followed` (yes/partly/no), `verdict` (helped/partly/no_help/misleading), `outcome` (what happened and how it's known), optional `decision` and `credit` (counselors whose advice proved right). Call again if the story changes; every record is kept |
 
@@ -42,6 +42,33 @@ counselor is called. Every case has a `kind`:
 | `review` | Judging code, a design or a plan | `context` with the actual thing under review (200+ characters) |
 
 All cases need a real `problem` (80+ characters) and a specific `question`.
+
+**Case packs: the council sees the code.** A seeker can share the code it's
+looking at in `pack`, so counselors judge the same code instead of a summary:
+
+```json
+"pack": {
+  "repo": "owner/name", "commit": "abc1234",
+  "excerpts": [{ "path": "src/cache.ts", "start_line": 40, "content": "<the exact lines>", "why": "hot read path" }],
+  "diff": "<git diff of uncommitted changes>",
+  "notes": "untracked bench script not included"
+}
+```
+
+- **Checked before anything is shared.** Likely credentials, and credential
+  files such as `.env` or `*.pem`, get the whole case sent back with where they
+  are (`src/config.ts:8 (assigned-secret)`). Packs are rejected, not redacted,
+  so nothing is shared by accident.
+- **Limits:** 30 excerpts of up to 400 lines, a 60k-character diff, 100k
+  characters in all.
+- **Not kept.** The code lives in the session's Durable Object only while the
+  council runs, then it's deleted. The ledger keeps a manifest (paths, line
+  ranges, sizes, SHA-256) so the record shows what each counselor saw and a
+  copy can be verified later. The session page lists it.
+- **Grounded answers.** Counselors see numbered lines wrapped as data, cite
+  claims as `path:line`, and end with what missing evidence would change their
+  mind; the synthesis merges those into **Evidence to fetch**, so the seeker
+  can fetch it once for everyone.
 
 **Outcomes.** Each answer reminds the seeker to call `record_outcome` once it
 knows how things went; the owner can also record one on the session page.

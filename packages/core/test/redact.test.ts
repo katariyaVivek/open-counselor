@@ -33,4 +33,25 @@ describe("redact", () => {
     const input = "function tokenize(input) { return input.split(' '); } // the password field is optional";
     expect(redact(input)).toEqual({ text: input, findings: [] });
   });
+
+  it("catches passwords in URLs and prefixed variable names", () => {
+    const { text, findings } = redact(
+      "DATABASE_URL=postgresql://app:s3cr3tPassw0rd@db.internal:5432/app\nAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY\nGITHUB_TOKEN=abcdef1234567890",
+    );
+    expect(text).toContain("postgresql://app:[REDACTED:url-password]@db.internal");
+    expect(text).not.toMatch(/s3cr3tPassw0rd|wJalrXUtnFEMI|abcdef1234567890/);
+    expect(findings).toEqual(expect.arrayContaining(["url-password", "assigned-secret"]));
+  });
+
+  it("leaves placeholders and references alone", () => {
+    const input = [
+      "password: process.env.DB_PASSWORD",
+      "token = config.auth.token",
+      "const passwordHash = hashPassword(input)",
+      "postgresql://user:<password>@host/db",
+      "api_key=${API_KEY}",
+      "password: [REDACTED:assigned-secret]",
+    ].join("\n");
+    expect(redact(input)).toEqual({ text: input, findings: [] });
+  });
 });

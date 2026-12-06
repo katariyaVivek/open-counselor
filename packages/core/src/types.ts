@@ -1,3 +1,5 @@
+import type { CasePack } from "./pack.js";
+
 /** Kinds of help a seeker can ask a council for. v0 ships three. */
 export const MODES = ["advise", "critique", "hammer"] as const;
 export type Mode = (typeof MODES)[number];
@@ -26,6 +28,8 @@ export interface CaseBrief {
   constraints?: string;
   /** Verbatim observations: error output, failing test output, logs, measurements. */
   evidence?: string;
+  /** Code shared with the council. Never stored with the case; only its manifest is. */
+  pack?: CasePack;
   /** The specific question the seeker wants answered. */
   question: string;
 }

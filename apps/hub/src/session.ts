@@ -4,6 +4,7 @@ import {
   redact,
   synthesisMessages,
   type CaseBrief,
+  type CasePack,
   type Counselor,
   type Mode,
 } from "@open-counselor/core";
@@ -13,6 +14,7 @@ import { listTurns, recordCounselor, recordEvent, recordTurn } from "./ledger.js
 
 export const COUNSELOR_TIMEOUT_MS = 120_000;
 const MAX_ATTEMPTS = 5;
+const PACK_CHUNK = 32_000;
 
 export type Phase = "opinions" | "synthesis" | "done" | "failed";
 
@@ -32,7 +34,9 @@ export interface SessionState {
 export interface StartInput {
   sessionId: string;
   mode: Mode;
+  /** Without its pack: the pack is passed separately and kept only until the session ends. */
   brief: CaseBrief;
+  pack?: CasePack;
   council: string[];
   specs?: Record<string, CounselorSpec>;
 }
@@ -46,7 +50,9 @@ export class CouncilSession extends DurableObject<HubEnv> {
   async start(input: StartInput): Promise<void> {
     const existing = await this.ctx.storage.get<SessionState>("state");
     if (existing) return; // idempotent
-    const state: SessionState = { ...input, phase: "opinions", answered: [], attempts: 0 };
+    const { pack, ...rest } = input;
+    const state: SessionState = { ...rest, brief: { ...rest.brief, pack: undefined }, phase: "opinions", answered: [], attempts: 0 };
+    if (pack) await this.savePack(pack);
     await this.ctx.storage.put("state", state);
     await recordEvent(this.env.DB, input.sessionId, "started");
     await this.ctx.storage.setAlarm(Date.now());
@@ -72,9 +78,35 @@ export class CouncilSession extends DurableObject<HubEnv> {
     if (state.phase === "synthesis") await this.runSynthesis(state);
   }
 
+  /** The pack is stored in chunks (well under per-value limits) and deleted when the session ends. */
+  private async savePack(pack: CasePack): Promise<void> {
+    const json = JSON.stringify(pack);
+    const chunks: Record<string, string> = {};
+    for (let i = 0, n = 0; i < json.length; i += PACK_CHUNK, n++) chunks[`pack:${n}`] = json.slice(i, i + PACK_CHUNK);
+    await this.ctx.storage.put({ ...chunks, "pack:count": Object.keys(chunks).length });
+  }
+
+  private async loadBrief(state: SessionState): Promise<CaseBrief> {
+    const count = await this.ctx.storage.get<number>("pack:count");
+    if (!count) return state.brief;
+    const parts = await this.ctx.storage.get<string>(Array.from({ length: count }, (_, i) => `pack:${i}`));
+    const json = Array.from({ length: count }, (_, i) => parts.get(`pack:${i}`) ?? "").join("");
+    return { ...state.brief, pack: JSON.parse(json) as CasePack };
+  }
+
+  private async deletePack(): Promise<void> {
+    const count = (await this.ctx.storage.get<number>("pack:count")) ?? 0;
+    await this.ctx.storage.delete(["pack:count", ...Array.from({ length: count }, (_, i) => `pack:${i}`)]);
+  }
+
+  /** For tests: whether the session still holds pack content. */
+  async holdsPack(): Promise<boolean> {
+    return (await this.ctx.storage.get<number>("pack:count")) !== undefined;
+  }
+
   private async runOpinions(state: SessionState): Promise<void> {
     const pending = state.council.filter((id) => !state.answered.includes(id));
-    const messages = opinionMessages(state.brief, state.mode);
+    const messages = opinionMessages(await this.loadBrief(state), state.mode);
 
     await Promise.all(
       pending.map(async (id) => {
@@ -131,7 +163,7 @@ export class CouncilSession extends DurableObject<HubEnv> {
     }
 
     const messages = synthesisMessages(
-      state.brief,
+      await this.loadBrief(state),
       state.mode,
       opinions.map((o) => ({ counselorId: o.counselorId, text: o.content })),
     );
@@ -177,6 +209,7 @@ export class CouncilSession extends DurableObject<HubEnv> {
     await recordEvent(this.env.DB, state.sessionId, phase, detail);
     state.phase = phase;
     await this.ctx.storage.put("state", state);
+    await this.deletePack();
   }
 }
 

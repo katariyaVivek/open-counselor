@@ -2,6 +2,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { exports, env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { TEST_TOKEN } from "./constants.js";
+import { panel } from "./helpers.js";
 
 const db = (env as unknown as { DB: D1Database }).DB;
 const hub = (exports as unknown as { default: { fetch: typeof fetch } }).default;
@@ -174,6 +175,91 @@ describe("case quality gate", () => {
       .bind(s.session_id)
       .first<string>("brief_json");
     expect(JSON.parse(brief!)).toMatchObject({ kind: "bug", evidence: expect.stringContaining("statement timeout") });
+  });
+});
+
+describe("case packs", () => {
+  const code = "export function get(k: string) {\n  return map.get(k);\n}\n";
+  const reviewCase = {
+    kind: "review",
+    title: "Review the cache change",
+    problem: "We changed the cache read path to fall back to the loader on a miss; it ships to production tomorrow.",
+    question: "Is this change safe under load?",
+    counselors: ["mock-a", "mock-b"],
+    wait_seconds: 20,
+  };
+
+  it("sends a pack with credentials back with their locations, sharing and storing nothing", async () => {
+    const client = await connect();
+    const before = await db.prepare("SELECT COUNT(*) AS n FROM cases").first<number>("n");
+    const res = await client.callTool({
+      name: "convene",
+      arguments: {
+        ...reviewCase,
+        pack: {
+          excerpts: [
+            { path: "src/config.ts", start_line: 7, content: "const url = 'x';\nconst password = 'hunter2hunter2';\n" },
+            { path: ".env", start_line: 1, content: "DEBUG=1\n" },
+          ],
+        },
+      },
+    });
+    expect(res.isError).toBe(true);
+    const msg = (res.content as Array<{ text: string }>)[0].text;
+    expect(msg).toContain("src/config.ts:8 (assigned-secret)");
+    expect(msg).toContain("credential files, which are never shared: .env");
+    expect(msg).not.toContain("hunter2hunter2");
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM cases").first<number>("n")).toBe(before);
+  });
+
+  it("shows the pack to every counselor, keeps only its manifest, and forgets the code when done", async () => {
+    const client = await connect();
+    const res = await client.callTool({
+      name: "convene",
+      arguments: {
+        ...reviewCase,
+        pack: {
+          repo: "acme/api",
+          commit: "abc1234def",
+          excerpts: [{ path: "src/cache.ts", start_line: 40, content: code, why: "hot read path" }],
+          diff: "diff --git a/src/cache.ts b/src/cache.ts\n--- a/src/cache.ts\n+++ b/src/cache.ts\n@@ -41 +41 @@\n-  return map.get(k);\n+  return map.get(k) ?? loadFromDb(k);\n",
+          notes: "Untracked bench script not included.",
+        },
+      },
+    });
+    const s = res.structuredContent as Structured & { pack: { excerpts: Array<{ path: string; endLine: number }>; diff: { files: string[] } } };
+    expect(s.status).toBe("done");
+    for (const o of s.opinions) expect(o.content).toContain("I read 1 shared file(s), see src/cache.ts:40");
+    expect(s.pack.excerpts[0]).toMatchObject({ path: "src/cache.ts", endLine: 42 });
+    expect(s.pack.diff.files).toEqual(["src/cache.ts"]);
+    expect((res.content as Array<{ text: string }>)[0].text).toContain("Shared code: src/cache.ts:40-42, diff of 1 file(s)");
+
+    const row = await db
+      .prepare("SELECT c.brief_json, c.manifest FROM cases c JOIN sessions s ON s.case_id = c.id WHERE s.id = ?")
+      .bind(s.session_id)
+      .first<{ brief_json: string; manifest: string }>();
+    expect(row!.brief_json).not.toContain("map.get");
+    expect(row!.brief_json).not.toContain("loadFromDb");
+    expect(row!.manifest).not.toContain("map.get");
+    expect(JSON.parse(row!.manifest).excerpts[0].sha256).toMatch(/^[0-9a-f]{64}$/);
+    const sessions = (env as unknown as { SESSIONS: DurableObjectNamespace<import("../src/session.js").CouncilSession> }).SESSIONS;
+    expect(await sessions.get(sessions.idFromName(s.session_id)).holdsPack()).toBe(false);
+
+    const page = await (await (await panel()).get(`/panel/s/${s.session_id}`)).text();
+    expect(page).toContain("Code shared with the council");
+    expect(page).toContain("src/cache.ts:40-42");
+    expect(page).toContain("Untracked bench script not included.");
+    expect(page).not.toContain("loadFromDb");
+  });
+
+  it("handles a pack near the size limit (stored in chunks while the council runs)", async () => {
+    const client = await connect();
+    const block = (n: number) => Array.from({ length: 380 }, (_, i) => `const v${n}_${i} = ${i} * 2; // line padding ok`).join("\n");
+    const excerpts = Array.from({ length: 5 }, (_, n) => ({ path: `src/big${n}.ts`, start_line: 1, content: block(n).slice(0, 19_500) }));
+    const res = await client.callTool({ name: "convene", arguments: { ...reviewCase, pack: { excerpts } } });
+    const s = res.structuredContent as Structured;
+    expect(s.status).toBe("done");
+    expect(s.opinions[0].content).toContain("I read 5 shared file(s)");
   });
 });
 

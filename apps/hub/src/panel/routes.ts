@@ -253,6 +253,24 @@ async function sessionPage(env: HubEnv, sessionId: string, url: URL): Promise<Re
           ? html`<p class="small muted">${extras.redactions.length} likely secret(s) were redacted before this case was shared or stored.</p>`
           : ""}
       </div>
+      ${summary.manifest
+        ? html`<h2>Code shared with the council</h2>
+          <div class="card">
+            ${summary.manifest.repo || summary.manifest.commit
+              ? html`<p class="small muted">Base: ${summary.manifest.repo ?? ""}${summary.manifest.commit ? html` at <code>${summary.manifest.commit}</code>` : ""}</p>`
+              : ""}
+            <ul class="body">
+              ${summary.manifest.excerpts.map(
+                (e) => html`<li><code>${e.path}:${e.startLine}-${e.endLine}</code> <span class="small muted">${e.chars} chars · sha256 ${e.sha256.slice(0, 12)}${e.why ? ` · ${e.why}` : ""}</span></li>`,
+              )}
+              ${summary.manifest.diff
+                ? html`<li>Diff of ${summary.manifest.diff.files.length} file(s): ${summary.manifest.diff.files.map((f, i) => html`${i ? ", " : ""}<code>${f}</code>`)} <span class="small muted">${summary.manifest.diff.chars} chars · sha256 ${summary.manifest.diff.sha256.slice(0, 12)}</span></li>`
+                : ""}
+            </ul>
+            ${summary.manifest.notes ? html`<p class="small"><b>Left out:</b> ${summary.manifest.notes}</p>` : ""}
+            <p class="small muted">The code itself isn't kept: only this list and checksums, so a copy can be verified later.</p>
+          </div>`
+        : ""}
 
       <h2 id="outcome">Outcome</h2>
       ${ok ? html`<p class="ok-note">${ok}</p>` : ""}${err ? html`<p class="notice">${err}</p>` : ""}
