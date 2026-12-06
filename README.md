@@ -201,6 +201,7 @@ Seeker-side tools:
 - `follow_up(session, evidence?, notes?, question?, pack?)` brings back the evidence the council asked for and gets another round (shipped)
 - `rebut(session, argument)` pushes back and gets responses
 - `record_outcome(session, followed, verdict, outcome, credit?)` records what the seeker decided and how it turned out (shipped)
+- `search_records(query?, kind?, verdict?)` finds past cases, counsel and how it turned out, best match first (shipped)
 
 Counselor-side:
 
@@ -237,8 +238,11 @@ Counselor-side:
   models and reasoning efforts, order the default council and add servers, all
   from the panel. Servers are set up with one pasted command
   ([`docs/runner-oracle.md`](docs/runner-oracle.md)).
-- Next: M4 (Claude runner after a terms check, follow-ups, decisions, search).
-  Full plan in [`docs/PLAN-v0.md`](docs/PLAN-v0.md).
+- **Better cases and memory:** a minimum bar for cases, code packs, follow-up
+  rounds with the evidence counselors ask for, outcome records, and
+  `search_records` over everything past.
+- Next: M5 (budgets, per-seeker tokens), then a Claude runner after a terms
+  check. Full plan in [`docs/PLAN-v0.md`](docs/PLAN-v0.md).
 
 ## Repository
 

@@ -22,6 +22,7 @@ remote MCP to convene a council of AI models. Runs on Cloudflare's free plan.
 | `convene` | Opens a council on a case (`kind`, `title`, `problem`, `question`, optional `context`, `evidence`, `attempts`, `constraints`, `pack`) in a `mode` (`advise`, `critique`, `hammer`). Waits up to `wait_seconds` (max 55) and returns opinions plus synthesis |
 | `get_session` | Status, opinions, synthesis and recorded outcomes of a session (latest round first, every round in `rounds`); can wait too |
 | `follow_up` | Another round with the same council once it has answered: `evidence` (what counselors asked for, verbatim), `notes`, an optional sharper `question`, more code in `pack`, optionally only some `counselors`. Up to 2 follow-ups per session |
+| `search_records` | Past sessions matching `query` (words, or "quoted phrases"), optionally only a `kind` or a latest-outcome `verdict`; best match first, each with its bottom line and latest outcome. No query lists recent sessions |
 | `record_outcome` | Records what the seeker decided and how it turned out: `followed` (yes/partly/no), `verdict` (helped/partly/no_help/misleading), `outcome` (what happened and how it's known), optional `decision` and `credit` (counselors whose advice proved right). Call again if the story changes; every record is kept |
 
 A session: each counselor answers the case **independently and in parallel**,
@@ -154,6 +155,16 @@ claude mcp add --transport http open-counselor \
 
 Any MCP client that supports Streamable HTTP and custom headers works the same
 way: URL `.../mcp`, header `Authorization: Bearer <token>`.
+
+**Memory: search past sessions.** `search_records` lets a seeker check
+whether something came up before, and how that counsel held up, before
+convening again. It matches the case, syntheses, opinions, follow-ups,
+decisions and outcomes. Ranking: sessions matching more terms come first, then
+matches in the title (strongest), syntheses and outcomes, then the case and
+follow-ups, then opinions; newest breaks ties. `verdict: "misleading"` finds
+counsel that went wrong. The panel's search box uses the same matching (every
+term must match). It's plain `LIKE` over indexed lookups: fine at one owner's
+scale, and unlike SQLite full-text tables it keeps the database exportable.
 
 ## Records
 

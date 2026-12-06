@@ -1,6 +1,9 @@
 /** Read-only queries over the ledger for the control panel. */
 
-export type ListStatus = "running" | "done" | "failed";
+import { LAST_EVENT, statusFromEvent, type ListStatus } from "../ledger.js";
+import { likeParams, parseQuery, termAnywhere } from "../search.js";
+
+export { statusFromEvent, type ListStatus };
 
 export interface SessionRow {
   id: string;
@@ -19,20 +22,17 @@ export interface SessionRow {
   verdict: string | null;
 }
 
-const LAST_EVENT =
-  "(SELECT event FROM session_events e WHERE e.session_id = s.id ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1)";
 const TOKENS_OF = (where: string) =>
   `(SELECT COALESCE(SUM(json_extract(usage_json, '$.inputTokens')), 0) + COALESCE(SUM(json_extract(usage_json, '$.outputTokens')), 0) FROM turns t WHERE ${where})`;
 
-export function statusFromEvent(event: string | null): ListStatus {
-  return event === "done" || event === "failed" ? event : "running";
-}
 
 export async function listSessions(
   db: D1Database,
   opts: { q?: string; before?: string; limit: number },
 ): Promise<SessionRow[]> {
-  const like = opts.q ? `%${opts.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
+  // Every term must match somewhere: the case, the counsel, a follow-up or an outcome.
+  const terms = parseQuery(opts.q);
+  const match = terms.map((_, i) => `AND ${termAnywhere(`?${i + 3}`)}`).join("\n          ");
   const { results } = await db
     .prepare(
       `SELECT s.id, s.created_at, s.council, c.title, c.mode, c.seeker,
@@ -43,12 +43,12 @@ export async function listSessions(
               ${TOKENS_OF("t.session_id = s.id")} AS tokens,
               (SELECT verdict FROM outcomes o WHERE o.session_id = s.id ORDER BY o.created_at DESC, o.rowid DESC LIMIT 1) AS verdict
          FROM sessions s JOIN cases c ON c.id = s.case_id
-        WHERE (?1 IS NULL OR c.title LIKE ?1 ESCAPE '\\' OR c.brief_json LIKE ?1 ESCAPE '\\')
-          AND (?2 IS NULL OR s.created_at < ?2)
+        WHERE (?1 IS NULL OR s.created_at < ?1)
+          ${match}
         ORDER BY s.created_at DESC
-        LIMIT ?3`,
+        LIMIT ?2`,
     )
-    .bind(like, opts.before ?? null, opts.limit)
+    .bind(opts.before ?? null, opts.limit, ...likeParams(terms))
     .all<{
       id: string;
       created_at: string;

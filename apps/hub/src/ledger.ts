@@ -47,6 +47,16 @@ export async function recordSession(
 
 export type SessionEvent = "started" | "round_completed" | "follow_up" | "done" | "failed";
 
+export type ListStatus = "running" | "done" | "failed";
+
+export function statusFromEvent(event: string | null): ListStatus {
+  return event === "done" || event === "failed" ? event : "running";
+}
+
+/** SQL for a session's latest event, given sessions aliased as `s`. */
+export const LAST_EVENT =
+  "(SELECT event FROM session_events e WHERE e.session_id = s.id ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1)";
+
 export async function recordEvent(
   db: D1Database,
   sessionId: string,

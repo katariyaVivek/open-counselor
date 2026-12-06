@@ -160,7 +160,7 @@ async function sessionsPage(env: HubEnv, url: URL): Promise<Response> {
         <div class="stat"><b>${formatTokens(t.tokens)}</b><span>tokens</span></div>
       </div>
       <form class="search" method="get" action="/panel">
-        <input type="search" name="q" value="${q ?? ""}" placeholder="Search cases">
+        <input type="search" name="q" value="${q ?? ""}" placeholder="Search cases, counsel, outcomes">
         <button type="submit">Search</button>
       </form>
       ${shown.length === 0

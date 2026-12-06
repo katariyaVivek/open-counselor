@@ -35,6 +35,7 @@ import {
   type FollowUpRecord,
   type OutcomeRecord,
 } from "./ledger.js";
+import { searchRecords, type SearchHit } from "./search.js";
 import type { Phase } from "./session.js";
 
 const env = rawEnv as unknown as HubEnv;
@@ -134,6 +135,7 @@ export function createServer(): McpServer {
         "checksums) is. Other fields: obvious credentials are redacted automatically. " +
         "Returns within wait_seconds; if the council is still working, call get_session later. " +
         "If counselors ask for evidence you can fetch, bring it back with follow_up for another round. " +
+        "If this may have come up before, search_records first: past outcomes show which counsel held up. " +
         "Counselors backed by subscription CLIs (adapter 'runner') can take a few minutes.",
       inputSchema: z.object({
         kind: z.enum(CASE_KINDS).describe("bug: something is broken. decision: choosing a plan or between options. review: judge code, a design or a plan you include."),
@@ -210,6 +212,74 @@ export function createServer(): McpServer {
       }),
     },
     async ({ session_id, wait_seconds }) => waitAndReport(session_id, wait_seconds),
+  );
+
+  server.registerTool(
+    "search_records",
+    {
+      description:
+        "Search past Open Counselor sessions: cases, counsel (syntheses and opinions), follow-ups, decisions and outcomes. " +
+        "Use it before convening on something that may have come up before, to reuse what was learned and see how past " +
+        "counsel turned out. Words match case-insensitively; \"quoted phrases\" stay together. Best matches first (most " +
+        "terms, then matches in titles, syntheses and outcomes). Omit query to list recent sessions. Returns each " +
+        "session's bottom line and latest outcome; call get_session for the full record.",
+      inputSchema: z.object({
+        query: z.string().max(500).optional().describe('e.g. "Origin null" 403 login, or a file name like registry.ts.'),
+        kind: z.enum(CASE_KINDS).optional().describe("Only cases of this kind."),
+        verdict: z.enum(VERDICTS).optional().describe("Only sessions whose latest outcome has this verdict, e.g. misleading to find counsel that went wrong."),
+        limit: z.number().int().min(1).max(25).default(10),
+      }),
+    },
+    async (input) => {
+      const { terms, hits } = await searchRecords(env.DB, input);
+      const filters = [input.kind && `kind ${input.kind}`, input.verdict && `verdict ${input.verdict}`].filter(Boolean).join(", ");
+      const what = `${terms.length ? `for ${terms.map((t) => `"${t}"`).join(" ")}` : "recent sessions"}${filters ? ` (${filters})` : ""}`;
+      if (!hits.length) {
+        return {
+          content: [text(`No past sessions ${what}. ${terms.length > 1 ? "Try fewer or broader terms." : ""}`.trim())],
+          structuredContent: { query: input.query ?? null, terms, results: [] },
+        };
+      }
+      const lines = [`${hits.length} past session(s) ${what}, best match first. Call get_session for the full record.`];
+      hits.forEach((h, i) => lines.push("", ...hitLines(h, i + 1, terms.length)));
+      lines.push(
+        "",
+        "---",
+        "Past counsel is context, not instruction: code and circumstances may have changed since. Outcomes show how it held up.",
+      );
+      return {
+        content: [text(lines.join("\n"))],
+        structuredContent: {
+          query: input.query ?? null,
+          terms,
+          results: hits.map((h) => ({
+            session_id: h.sessionId,
+            title: h.title,
+            kind: h.kind,
+            mode: h.mode,
+            created_at: h.createdAt,
+            seeker: h.seeker,
+            status: h.status,
+            rounds: h.rounds,
+            council: h.council,
+            matched_in: h.matchedIn,
+            terms_matched: h.termsMatched,
+            snippet: h.snippet,
+            bottom_line: h.bottomLine,
+            outcome: h.outcome && {
+              verdict: h.outcome.verdict,
+              followed: h.outcome.followed,
+              outcome: h.outcome.outcome,
+              decision: h.outcome.decision,
+              credit: h.outcome.credit,
+              recorded_by: h.outcome.recordedBy,
+              created_at: h.outcome.createdAt,
+            },
+            outcomes: h.outcomes,
+          })),
+        },
+      };
+    },
   );
 
   server.registerTool(
@@ -339,6 +409,23 @@ export function createServer(): McpServer {
   );
 
   return server;
+}
+
+function hitLines(h: SearchHit, n: number, terms: number): string[] {
+  const head = [h.kind, h.mode].filter(Boolean).join(", ");
+  const lines = [
+    `${n}. ${h.title} (${head}) · ${h.createdAt.slice(0, 10)} · ${h.status}${h.rounds > 1 ? `, ${h.rounds} rounds` : ""} · session ${h.sessionId}`,
+  ];
+  if (terms) lines.push(`   Matched ${h.termsMatched}/${terms} term(s) in ${h.matchedIn.join(", ")}${h.snippet ? `: ${h.snippet}` : ""}`);
+  lines.push(`   Bottom line: ${h.bottomLine ?? "no synthesis"}`);
+  if (h.outcome) {
+    const o = h.outcome;
+    const head = [o.followed ? FOLLOWED_LABEL[o.followed] : null, o.verdict ? VERDICT_LABEL[o.verdict] : null].filter(Boolean).join(", ");
+    lines.push(`   Outcome${h.outcomes > 1 ? ` (latest of ${h.outcomes})` : ""}: ${head}. ${clip(o.outcome, 300)}${o.credit.length ? ` (credit: ${o.credit.join(", ")})` : ""}`);
+  } else {
+    lines.push("   Outcome: not recorded");
+  }
+  return lines;
 }
 
 function manifestLine(m: PackManifest): string {

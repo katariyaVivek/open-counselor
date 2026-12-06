@@ -107,8 +107,8 @@ All adapters implement one interface:
 | `convene(case, mode, counselors?, budget?)` | Opens a session, returns `session_id` immediately; waits up to ~60 s and returns the synthesis if ready |
 | `get_session(session_id)` | Status, each counselor's answer so far, synthesis when done |
 | `follow_up(session_id, evidence, notes?, question?, pack?)` | Follow-up round to the same council (shipped in M3.9) |
-| `close(session_id, decision, reason)` | Records the seeker's decision |
-| `search_records(query)` | Past cases, decisions, outcomes |
+| `close(session_id, decision, reason)` | Records the seeker's decision (covered by `record_outcome`'s `decision`, shipped in M3.6) |
+| `search_records(query, kind?, verdict?)` | Past cases, counsel, follow-ups, decisions, outcomes, best match first (shipped) |
 
 Sessions are **asynchronous** by design: runners can be slow or offline, and
 cloud agents may disconnect. The seeker can always come back with
@@ -179,7 +179,7 @@ against the local Workers runtime).
 | **M1** ✅ deployed | Hub skeleton: MCP `convene` / `get_session`, Session DO, D1 ledger, `workers-ai` + `gemini-api` counselors, `advise`, `critique`, `hammer` modes | A cloud agent session calls `convene` and gets a 2-counselor answer with synthesis; rows are in D1 |
 | **M2** ✅ | Control panel (read-only): session list, transcripts, costs; owner-token login (Cloudflare Access optional later) | Owner reads a full transcript from a phone |
 | **M3** ✅ | Runner with `codex-cli` and `gemini-cli`; runner tokens; offline handling | A council includes a subscription-backed model running on a free VM |
-| **M4** | `claude-cli` adapter (after terms check), `critique` + `hammer` modes, `ask`, `close`, `search_records` | Full v0 tool set works end to end |
+| **M4** 🟡 | `claude-cli` adapter (after terms check), `critique` + `hammer` modes, `ask`, `close`, `search_records`. Done: the modes (M1), `ask` as `follow_up` (M3.9), `close` as `record_outcome` (M3.6), `search_records` (ranked search over cases, counsel, follow-ups and outcomes; also the panel's search box). Left: `claude-cli` | Full v0 tool set works end to end |
 | **M3.5** ✅ | Panel-managed councils: subscription sign-in through the server, encrypted API keys (Gemini, OpenRouter, OpenAI, Workers AI), model + reasoning effort per counselor, default council and order, server tokens with a one-command installer | The owner sets up and changes councils from a phone without a terminal |
 | **M3.6** ✅ | Case quality gate (case kinds with required evidence), outcome records (`record_outcome`, panel form, credit per counselor), sign-in phishing warning. Chosen by the council itself (session 144225bb) over repo clones and an Obsidian vault | Thin cases are sent back before any spend; outcomes show which counsel works |
 | **M3.7** ✅ | Case packs: excerpts with line numbers, diff and base commit shared with every counselor; credentials rejected before sharing; only a manifest kept; citations and "Evidence to fetch" in answers | Counselors judge the seeker's actual code |

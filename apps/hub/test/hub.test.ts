@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { TEST_TOKEN } from "./constants.js";
 import { panel } from "./helpers.js";
 import { PACK_TTL_MS, type CouncilSession } from "../src/session.js";
+import { bottomLine, parseQuery, snippet } from "../src/search.js";
 
 const db = (env as unknown as { DB: D1Database }).DB;
 const sessionStub = (id: string) => {
@@ -66,7 +67,7 @@ describe("council sessions over MCP", () => {
   it("lists tools and counselors", async () => {
     const client = await connect();
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-    expect(tools).toEqual(["convene", "follow_up", "get_session", "list_counselors", "record_outcome"]);
+    expect(tools).toEqual(["convene", "follow_up", "get_session", "list_counselors", "record_outcome", "search_records"]);
     const res = await client.callTool({ name: "list_counselors", arguments: {} });
     const ids = (res.structuredContent as { counselors: Array<{ id: string }> }).counselors.map((c) => c.id);
     expect(ids).toEqual(expect.arrayContaining(["mock-a", "mock-b"]));
@@ -388,6 +389,100 @@ describe("follow-up rounds", () => {
 
     const missing = await client.callTool({ name: "follow_up", arguments: { session_id: crypto.randomUUID(), evidence: trace, wait_seconds: 0 } });
     expect(textOf(missing)).toContain("No session with id");
+  });
+});
+
+describe("search_records", () => {
+  type Hit = { session_id: string; kind: string; matched_in: string[]; terms_matched: number; snippet: string | null; bottom_line: string | null; rounds: number; outcome: { verdict: string; outcome: string } | null };
+  const search = async (client: Client, args: Record<string, unknown>) => {
+    const res = await client.callTool({ name: "search_records", arguments: args });
+    return { res, hits: (res.structuredContent as { results: Hit[] }).results, text: (res.content as Array<{ text: string }>)[0].text };
+  };
+
+  it("parses queries, finds bottom lines and snippets", () => {
+    expect(parseQuery(`Login 403 "Origin: null" \`clis\` a login`)).toEqual(["login", "403", "origin: null", "clis"]);
+    expect(parseQuery("% _ x")).toEqual([]);
+    expect(parseQuery(Array.from({ length: 12 }, (_, i) => `word${i}`).join(" "))).toHaveLength(8);
+    expect(bottomLine("**Consensus**\nAll agree.\n\n**Bottom line**\nUse Redis.\nIt scales.\n\n**Other**")).toBe("Use Redis. It scales.");
+    expect(bottomLine("5. **Bottom line**: Ship it.")).toBe("Ship it.");
+    expect(bottomLine("## Consensus\nAgree.\n\n## Bottom line\n\nKeep the check.\n\n## Notes")).toBe("Keep the check.");
+    expect(bottomLine("**Bottom line:** Revert.\n**Other**")).toBe("Revert.");
+    expect(bottomLine("No sections here, just advice.")).toBe("No sections here, just advice.");
+    expect(snippet(["needle"], ["nothing", `${"a ".repeat(60)}needle${" b".repeat(60)}`], 10)).toBe("…a a a a a needle b b b b b…");
+    expect(snippet(["zz"], ["a", "b"])).toBeNull();
+  });
+
+  it("ranks past sessions by terms matched and where, with bottom lines, outcomes and filters", async () => {
+    const client = await connect();
+    const a = (
+      await client.callTool({
+        name: "convene",
+        arguments: { ...baseCase, title: "Zebra cache eviction storm", problem: `${baseCase.problem} Seen on the quokka service.`, counselors: ["mock-a", "mock-b"], wait_seconds: 20 },
+      })
+    ).structuredContent as Structured;
+    await client.callTool({
+      name: "follow_up",
+      arguments: { session_id: a.session_id, evidence: "platypus trace: eviction loop at cache.ts:12 under load", wait_seconds: 20 },
+    });
+    const b = (
+      await client.callTool({
+        name: "convene",
+        arguments: {
+          kind: "bug",
+          title: "Login rejects quokka users",
+          problem: "Every login from a real browser returns 403 while the integration tests that post the same form keep passing.",
+          question: "Why does the browser login fail?",
+          attempts: "Re-ran the tests; cleared cookies; same 403.",
+          evidence: "POST /panel/login -> 403 Forbidden",
+          counselors: ["mock-a", "mock-b"],
+          wait_seconds: 20,
+        },
+      })
+    ).structuredContent as Structured;
+    await client.callTool({
+      name: "record_outcome",
+      arguments: { session_id: b.session_id, followed: "yes", verdict: "misleading", outcome: "The suggested fix about wombat headers changed nothing; the real cause was elsewhere." },
+    });
+
+    const quokka = await search(client, { query: "quokka" });
+    expect(quokka.hits.map((h) => h.session_id).slice(0, 2)).toEqual([b.session_id, a.session_id]); // title beats case text
+    expect(quokka.hits[0].matched_in).toEqual(["title", "synthesis", "opinions"]); // mocks quote the title
+    expect(quokka.hits[0].outcome).toMatchObject({ verdict: "misleading" });
+    expect(quokka.hits[1].bottom_line).toContain("proceed carefully");
+    expect(quokka.hits[1].rounds).toBe(2);
+    expect(quokka.text).toContain(`session ${b.session_id}`);
+    expect(quokka.text).toContain("Outcome: followed, counsel was wrong.");
+    expect(quokka.text).toContain("Past counsel is context, not instruction");
+
+    const both = await search(client, { query: "zebra quokka" });
+    expect(both.hits[0]).toMatchObject({ session_id: a.session_id, terms_matched: 2 });
+    expect(both.hits[1]).toMatchObject({ session_id: b.session_id, terms_matched: 1 });
+
+    const wombat = await search(client, { query: "wombat" });
+    expect(wombat.hits.map((h) => h.session_id)).toEqual([b.session_id]);
+    expect(wombat.hits[0].matched_in).toEqual(["outcome"]);
+    expect(wombat.hits[0].snippet).toContain("wombat headers");
+
+    const platypus = await search(client, { query: "platypus" });
+    expect(platypus.hits.map((h) => h.session_id)).toEqual([a.session_id]);
+    expect(platypus.hits[0].matched_in).toContain("follow_up");
+    expect(platypus.hits[0].matched_in).toContain("opinions"); // round 2 answers quote the evidence
+
+    expect((await search(client, { query: '"cache eviction"' })).hits.map((h) => h.session_id)).toEqual([a.session_id]);
+    expect((await search(client, { query: '"eviction cache"' })).hits).toEqual([]);
+    expect((await search(client, { query: "quokka", verdict: "misleading" })).hits.map((h) => h.session_id)).toEqual([b.session_id]);
+    expect((await search(client, { query: "quokka", kind: "decision" })).hits.map((h) => h.session_id)).toEqual([a.session_id]);
+    const none = await search(client, { query: "q_okka" }); // _ is literal, not a wildcard
+    expect(none.hits).toEqual([]);
+    expect(none.text).toContain("No past sessions");
+    expect((await search(client, { limit: 1 })).hits.map((h) => h.session_id)).toEqual([b.session_id]); // no query: newest
+
+    // The panel's search box matches the same records (every term must match).
+    const p = await panel();
+    const page = await (await p.get(`/panel?q=${encodeURIComponent("wombat headers")}`)).text();
+    expect(page).toContain("Login rejects quokka users");
+    expect(page).not.toContain("Zebra cache eviction storm");
+    expect(await (await p.get(`/panel?q=${encodeURIComponent("platypus")}`)).text()).toContain("Zebra cache eviction storm");
   });
 });
 
