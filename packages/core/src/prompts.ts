@@ -26,9 +26,14 @@ ordered by likelihood times damage. For each, say how the seeker could detect or
 Do not soften findings, and do not propose an entirely different plan unless the plan is unsalvageable.`,
 };
 
+const KIND_LABEL = { bug: "a bug (something is broken)", decision: "a decision", review: "a review" } as const;
+
 export function formatCase(brief: CaseBrief): string {
-  const parts = [`# Case: ${brief.title}`, `## Problem\n${brief.problem}`];
+  const parts = [`# Case: ${brief.title}`];
+  if (brief.kind) parts.push(`Kind: ${KIND_LABEL[brief.kind]}`);
+  parts.push(`## Problem\n${brief.problem}`);
   if (brief.context) parts.push(`## Context\n${brief.context}`);
+  if (brief.evidence) parts.push(`## Evidence (verbatim, from the seeker's environment)\n${brief.evidence}`);
   if (brief.attempts) parts.push(`## What the seeker already tried\n${brief.attempts}`);
   if (brief.constraints) parts.push(`## Constraints\n${brief.constraints}`);
   parts.push(`## Question\n${brief.question}`);

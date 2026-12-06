@@ -87,7 +87,13 @@ export type Structured = {
   opinions: Array<{ counselor: string; kind: string; content: string; model: string | null }>;
 };
 
-export const kase = { title: "Runner case", problem: "Testing runner-backed counselors.", question: "Does it work?" };
+export const kase = {
+  kind: "decision",
+  title: "Runner case",
+  problem: "Testing runner-backed counselors end to end: the hub dispatches a turn and the runner answers it in time.",
+  question: "Does the runner path work?",
+  constraints: "Tests only; no network.",
+};
 
 /** A logged-in panel session. */
 export async function panel() {
@@ -103,7 +109,7 @@ export async function panel() {
   const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];
   return {
     get: (path: string) => hub.fetch(new Request(`${BASE}${path}`, { headers: { cookie }, redirect: "manual" })),
-    post: (path: string, fields: Record<string, string>) =>
+    post: (path: string, fields: Record<string, string> | URLSearchParams) =>
       hub.fetch(
         new Request(`${BASE}${path}`, {
           method: "POST",

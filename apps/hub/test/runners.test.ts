@@ -116,6 +116,7 @@ describe("runners and the council", () => {
     const pending = await (await p.get(loc)).text();
     expect(pending).toContain('href="https://auth.openai.com/codex/device"');
     expect(pending).toContain("ABCD-12345");
+    expect(pending).toContain("Only enter this code if you tapped Sign in here yourself");
     expect(pending).toContain('http-equiv="refresh"');
 
     const loginId = loc.split("/").pop()!;

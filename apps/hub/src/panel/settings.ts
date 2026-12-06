@@ -556,8 +556,15 @@ async function loginPage(env: HubEnv, loginId: string): Promise<Response> {
   if (rec.state === "starting") {
     body = html`<div class="card"><p>Asking <b>${rec.runner}</b> for a sign-in code…</p><p class="small muted">This page refreshes by itself.</p></div>`;
   } else if (rec.state === "pending") {
-    body = html`<div class="card synthesis stack">
-      <p><b>1.</b> Open <a href="${rec.url}" target="_blank" rel="noopener noreferrer">${rec.url}</a> and sign in to your ${rec.cli === "codex" ? "ChatGPT" : ""} account.</p>
+    let host = "";
+    try {
+      host = new URL(rec.url ?? "").host;
+    } catch {}
+    body = html`<p class="notice"><b>Only enter this code if you tapped Sign in here yourself, just now</b> (started ${timeAgo(new Date(rec.createdAt).toISOString())}).
+      It signs your ${name} account in on the server <b>${rec.runner}</b>, and whoever controls that server can use your plan.
+      Never enter a code someone sent you. If you didn't start this, close this page and revoke ${rec.runner}'s token under Connections.</p>
+    <div class="card synthesis stack">
+      <p><b>1.</b> Open <a href="${rec.url}" target="_blank" rel="noopener noreferrer">${rec.url}</a>${host ? html` <span class="small muted">(${host})</span>` : ""} and sign in to your ${rec.cli === "codex" ? "ChatGPT" : ""} account.</p>
       <p><b>2.</b> Enter this code:</p>
       <p class="big-code copy">${rec.code}</p>
       <p class="small muted">Waiting for you to finish. This page refreshes by itself. If ChatGPT says device code sign-in is off, turn it on under ChatGPT Settings → Security, then start again.</p>

@@ -1,3 +1,4 @@
+import { flashOf, panel } from "./helpers.js";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -35,9 +36,11 @@ beforeAll(async () => {
   const res = await client.callTool({
     name: "convene",
     arguments: {
+      kind: "decision",
       title: "XSS probe <script>alert(1)</script>",
-      problem: "A case whose text tries to inject markup into the panel.",
+      problem: "A case whose text tries to inject markup into the panel, to check that every field is escaped when shown.",
       question: "Does the panel escape it?",
+      constraints: "None <b>bold</b>",
       context: "token = abcdefghijklmnop1234",
       counselors: ["mock-a", "mock-b", "mock-broken"],
       wait_seconds: 20,
@@ -133,6 +136,27 @@ describe("panel pages", () => {
   it("returns 404 for unknown sessions", async () => {
     expect((await get("/panel/s/00000000-0000-0000-0000-000000000000")).status).toBe(404);
     expect((await get("/panel/s/not-a-uuid")).status).toBe(404);
+  });
+
+  it("records an outcome from the panel and counts it", async () => {
+    const p = await panel();
+    const page0 = await (await p.get(`/panel/s/${sessionId}`)).text();
+    expect(page0).toContain("Record how it turned out");
+    const bad = await p.post(`/panel/s/${sessionId}/outcome`, { followed: "yes", verdict: "helped", outcome: "" });
+    expect(flashOf(bad)).toContain("Say what happened");
+    const form = new URLSearchParams({ followed: "partly", verdict: "helped", outcome: "Escaping held up <img src=x onerror=alert(1)>; kept the panel as is." });
+    form.append("credit", "mock-a");
+    form.append("credit", "not-on-council");
+    const ok = await p.post(`/panel/s/${sessionId}/outcome`, form);
+    expect(ok.headers.get("location")).toContain(`/panel/s/${sessionId}?ok=`);
+    const page1 = await (await p.get(`/panel/s/${sessionId}`)).text();
+    expect(page1).toContain("counsel helped");
+    expect(page1).toContain("partly followed");
+    expect(page1).toContain("Credit: mock-a");
+    expect(page1).not.toContain("not-on-council</div>");
+    expect(page1).not.toContain("<img src=x");
+    expect(await (await p.get("/panel")).text()).toContain("counsel helped");
+    expect(await (await p.get("/panel/counselors")).text()).toContain("credited 1×");
   });
 
   it("shows counselor stats", async () => {

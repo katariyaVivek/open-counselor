@@ -1,9 +1,21 @@
-import type { TurnRecord } from "@open-counselor/core";
+import { redact, type TurnRecord } from "@open-counselor/core";
 import { availableCounselors } from "../counselors/registry.js";
 import type { HubEnv } from "../env.js";
-import { getSessionSummary, listTurns } from "../ledger.js";
+import {
+  FOLLOWED,
+  FOLLOWED_LABEL,
+  getSessionSummary,
+  listOutcomes,
+  listTurns,
+  recordOutcome,
+  VERDICT_LABEL,
+  VERDICTS,
+  type Followed,
+  type OutcomeRecord,
+  type Verdict,
+} from "../ledger.js";
 import { formatTokens, html, markdown, page, timeAgo, type Raw } from "./html.js";
-import { counselorStats, listSessions, sessionExtras, statusFromEvent, totals } from "./queries.js";
+import { counselorStats, listSessions, outcomeTotals, sessionExtras, statusFromEvent, totals } from "./queries.js";
 import { checkLoginToken, clearCookie, hasValidSession, issueCookie, panelConfigured } from "./session-cookie.js";
 import { handleSettings } from "./settings.js";
 
@@ -54,12 +66,14 @@ export async function handlePanel(request: Request, env: HubEnv): Promise<Respon
   if (!(await hasValidSession(request, token))) return redirect("/panel/login");
   const settings = await handleSettings(request, env, url, path);
   if (settings) return settings;
+  const om = /^\/panel\/s\/([^/]+)\/outcome$/.exec(path);
+  if (om && UUID.test(om[1]) && request.method === "POST") return saveOutcome(env, om[1], await request.formData());
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
 
   if (path === "/panel") return sessionsPage(env, url);
   if (path === "/panel/counselors") return counselorsPage(env);
   const m = /^\/panel\/s\/([^/]+)$/.exec(path);
-  if (m && UUID.test(m[1])) return sessionPage(env, m[1]);
+  if (m && UUID.test(m[1])) return sessionPage(env, m[1], url);
   return page("Not found", html`<h1>Not found</h1><p><a href="/panel">Back to sessions</a></p>`, { status: 404, nav: "sessions" });
 }
 
@@ -78,6 +92,43 @@ function loginPage(error?: string, status = 200): Response {
     </div>`,
     { status, nav: null },
   );
+}
+
+function verdictPill(v: Verdict): Raw {
+  const tone = v === "helped" ? "ok" : v === "partly" ? "warn" : "bad";
+  return html`<span class="pill ${tone}">${VERDICT_LABEL[v] ?? v}</span>`;
+}
+
+function outcomeCard(o: OutcomeRecord): Raw {
+  return html`<div class="card">
+    <div class="meta">${o.verdict ? verdictPill(o.verdict) : ""}${o.followed ? html`<span class="pill mode">${FOLLOWED_LABEL[o.followed]}</span>` : ""}<span>${timeAgo(o.createdAt)}</span>${o.recordedBy ? html`<span>by ${o.recordedBy}</span>` : ""}</div>
+    ${o.decision ? html`<p><b>Decided:</b> ${o.decision}</p>` : ""}
+    <div class="body">${markdown(o.outcome)}</div>
+    ${o.credit.length ? html`<div class="small muted">Credit: ${o.credit.join(", ")}</div>` : ""}
+  </div>`;
+}
+
+async function saveOutcome(env: HubEnv, sessionId: string, form: FormData): Promise<Response> {
+  const back = (q: Record<string, string>) => redirect(`/panel/s/${sessionId}?${new URLSearchParams(q)}#outcome`);
+  const summary = await getSessionSummary(env.DB, sessionId);
+  if (!summary) return redirect("/panel");
+  const verdict = String(form.get("verdict") ?? "") as Verdict;
+  const followed = String(form.get("followed") ?? "") as Followed;
+  const outcome = String(form.get("outcome") ?? "").trim().slice(0, 5000);
+  const decision = String(form.get("decision") ?? "").trim().slice(0, 2000);
+  const credit = form.getAll("credit").map(String).filter((id) => summary.council.includes(id));
+  if (!VERDICTS.includes(verdict) || !FOLLOWED.includes(followed)) return back({ err: "Pick whether it was followed and how it turned out." });
+  if (outcome.length < 10) return back({ err: "Say what happened (at least a sentence)." });
+  await recordOutcome(env.DB, {
+    sessionId,
+    outcome: redact(outcome).text,
+    decision: decision ? redact(decision).text : null,
+    verdict,
+    followed,
+    credit: [...new Set(credit)],
+    recordedBy: "owner",
+  });
+  return back({ ok: "Outcome recorded." });
 }
 
 function statusPill(status: string): Raw {
@@ -114,7 +165,7 @@ async function sessionsPage(env: HubEnv, url: URL): Promise<Response> {
         ? html`<div class="card muted">${q ? "No sessions match that search." : "No sessions yet. Sessions appear here when an agent calls convene."}</div>`
         : shown.map(
             (r) => html`<a class="card row" href="/panel/s/${r.id}">
-              <div class="meta">${statusPill(r.status)}<span class="pill mode">${r.mode}</span><span>${timeAgo(r.createdAt)}</span></div>
+              <div class="meta">${statusPill(r.status)}<span class="pill mode">${r.mode}</span>${r.verdict ? verdictPill(r.verdict as Verdict) : ""}<span>${timeAgo(r.createdAt)}</span></div>
               <div class="row-title">${r.title}</div>
               <div class="meta">
                 <span>${r.seeker}</span>
@@ -151,12 +202,18 @@ function turnCard(t: TurnRecord): Raw {
   </div>`;
 }
 
-async function sessionPage(env: HubEnv, sessionId: string): Promise<Response> {
+async function sessionPage(env: HubEnv, sessionId: string, url: URL): Promise<Response> {
   const summary = await getSessionSummary(env.DB, sessionId);
   if (!summary) {
     return page("Not found", html`<h1>Session not found</h1><p><a href="/panel">Back to sessions</a></p>`, { status: 404, nav: "sessions" });
   }
-  const [turns, extras] = await Promise.all([listTurns(env.DB, sessionId), sessionExtras(env.DB, sessionId, summary.caseId)]);
+  const [turns, extras, outcomes] = await Promise.all([
+    listTurns(env.DB, sessionId),
+    sessionExtras(env.DB, sessionId, summary.caseId),
+    listOutcomes(env.DB, sessionId),
+  ]);
+  const ok = url.searchParams.get("ok")?.slice(0, 200);
+  const err = url.searchParams.get("err")?.slice(0, 300);
   const status = statusFromEvent(summary.lastEvent);
   const synthesis = turns.filter((t) => t.kind === "synthesis");
   const opinions = turns.filter((t) => t.kind === "opinion" || (t.kind === "error" && t.counselorId !== "moderator"));
@@ -184,8 +241,10 @@ async function sessionPage(env: HubEnv, sessionId: string): Promise<Response> {
       <h2>Case</h2>
       <div class="card">
         <dl class="brief">
+          ${b.kind ? html`<dt>Kind</dt><dd>${b.kind}</dd>` : ""}
           <dt>Problem</dt><dd>${b.problem}</dd>
           ${b.context ? html`<dt>Context</dt><dd>${b.context}</dd>` : ""}
+          ${b.evidence ? html`<dt>Evidence</dt><dd><pre class="copy">${b.evidence}</pre></dd>` : ""}
           ${b.attempts ? html`<dt>Already tried</dt><dd>${b.attempts}</dd>` : ""}
           ${b.constraints ? html`<dt>Constraints</dt><dd>${b.constraints}</dd>` : ""}
           <dt>Question</dt><dd>${b.question}</dd>
@@ -195,14 +254,31 @@ async function sessionPage(env: HubEnv, sessionId: string): Promise<Response> {
           : ""}
       </div>
 
-      ${extras.decisions.length
-        ? html`<h2>Decision</h2>${extras.decisions.map(
-            (d) => html`<div class="card"><strong>${d.decision}</strong>${d.reason ? html`<p class="muted">${d.reason}</p>` : ""}<div class="small muted">${timeAgo(d.createdAt)}</div></div>`,
-          )}`
-        : ""}
-      ${extras.outcomes.length
-        ? html`<h2>Outcome</h2>${extras.outcomes.map((o) => html`<div class="card">${o.outcome}<div class="small muted">${timeAgo(o.createdAt)}</div></div>`)}`
-        : ""}
+      <h2 id="outcome">Outcome</h2>
+      ${ok ? html`<p class="ok-note">${ok}</p>` : ""}${err ? html`<p class="notice">${err}</p>` : ""}
+      ${outcomes.length ? outcomes.map(outcomeCard) : html`<p class="muted small">No outcome yet. The seeker can record one with <code>record_outcome</code>, or you can here.</p>`}
+      ${status === "running"
+        ? ""
+        : html`<details class="card" ${outcomes.length ? "" : "open"}>
+            <summary>${outcomes.length ? "Add to the story" : "Record how it turned out"}</summary>
+            <form class="stack" method="post" action="/panel/s/${sessionId}/outcome">
+              <label>Was the counsel followed?
+                <select name="followed" required><option value="">Choose…</option>${FOLLOWED.map((f) => html`<option value="${f}">${FOLLOWED_LABEL[f]}</option>`)}</select>
+              </label>
+              <label>How did it turn out?
+                <select name="verdict" required><option value="">Choose…</option>${VERDICTS.map((v) => html`<option value="${v}">${VERDICT_LABEL[v]}</option>`)}</select>
+              </label>
+              <label>What happened, and how do you know?
+                <textarea name="outcome" required maxlength="5000" placeholder="e.g. Fixed after following the cache advice; load test p95 went from 900ms to 120ms."></textarea>
+              </label>
+              <label>What was decided (optional) <input type="text" name="decision" maxlength="2000"></label>
+              ${summary.council.length
+                ? html`<p class="small muted" style="margin:0">Whose advice proved right?</p>
+                  ${summary.council.map((id) => html`<label class="check"><input type="checkbox" name="credit" value="${id}"> ${id}</label>`)}`
+                : ""}
+              <button>Save outcome</button>
+            </form>
+          </details>`}
 
       <h2>Timeline</h2>
       <div class="card">
@@ -219,7 +295,7 @@ async function sessionPage(env: HubEnv, sessionId: string): Promise<Response> {
 }
 
 async function counselorsPage(env: HubEnv): Promise<Response> {
-  const stats = await counselorStats(env.DB);
+  const [stats, ot] = await Promise.all([counselorStats(env.DB), outcomeTotals(env.DB)]);
   const available = await availableCounselors(env);
   const availableIds = new Set(available.map((c) => c.id));
   const neverUsed = available.filter((c) => !stats.some((s) => s.counselorId === c.id));
@@ -228,7 +304,13 @@ async function counselorsPage(env: HubEnv): Promise<Response> {
     "Counselors",
     html`
       <h1>Usage stats</h1>
-      <p class="muted">Who has sat on councils, how often they answered or failed, and the tokens they used. To change who sits, go to <a href="/panel/council">Council</a>.</p>
+      <p class="muted">Who has sat on councils, how often they answered or failed, how often their advice was credited in an outcome, and the tokens they used. To change who sits, go to <a href="/panel/council">Council</a>.</p>
+      <div class="stats">
+        <div class="stat"><b>${ot.sessions}</b><span>sessions with an outcome</span></div>
+        <div class="stat"><b>${ot.helped}</b><span>helped</span></div>
+        <div class="stat"><b>${ot.partly}</b><span>partly helped</span></div>
+        <div class="stat"><b>${ot.noHelp + ot.misleading}</b><span>didn't help or wrong</span></div>
+      </div>
       ${stats.map(
         (s) => html`<div class="card">
           <div class="turn-head">
@@ -240,6 +322,7 @@ async function counselorsPage(env: HubEnv): Promise<Response> {
             <span>${s.sessions} session${s.sessions === 1 ? "" : "s"}</span>
             <span>${s.opinions} answered</span>
             ${s.syntheses ? html`<span>${s.syntheses} moderated</span>` : ""}
+            ${s.credited ? html`<span style="color:var(--ok)">credited ${s.credited}×</span>` : ""}
             <span style="${s.errors ? "color:var(--bad)" : ""}">${s.errors} error${s.errors === 1 ? "" : "s"}</span>
             <span>${formatTokens(s.inputTokens)} in · ${formatTokens(s.outputTokens)} out</span>
           </div>

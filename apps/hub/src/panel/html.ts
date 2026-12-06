@@ -251,4 +251,7 @@ input[type=text]{flex:1;min-width:0}
 .copy{user-select:all;-webkit-user-select:all;word-break:break-all;white-space:pre-wrap}
 .rank{display:inline-block;min-width:24px;height:24px;line-height:24px;text-align:center;border-radius:999px;background:var(--bg);font-size:13px;font-weight:700;margin-right:6px}
 .ok-note{border-left:3px solid var(--ok);padding:8px 12px;background:var(--card);border-radius:6px;font-size:14px}
+textarea{font:inherit;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--fg);width:100%;box-sizing:border-box;min-height:96px;resize:vertical}
+.stack label.check{flex-direction:row;align-items:center;gap:8px;color:var(--fg)}
+.pill.bad{color:var(--bad)}
 `;

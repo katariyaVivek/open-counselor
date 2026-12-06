@@ -19,8 +19,9 @@ remote MCP to convene a council of AI models. Runs on Cloudflare's free plan.
 | Tool | What it does |
 |---|---|
 | `list_counselors` | Counselors that can sit right now, and which are in the default council |
-| `convene` | Opens a council on a case (`title`, `problem`, `question`, optional `context`, `attempts`, `constraints`) in a `mode` (`advise`, `critique`, `hammer`). Waits up to `wait_seconds` (max 55) and returns opinions plus synthesis |
-| `get_session` | Status, opinions, and synthesis of a session; can wait too |
+| `convene` | Opens a council on a case (`kind`, `title`, `problem`, `question`, optional `context`, `evidence`, `attempts`, `constraints`) in a `mode` (`advise`, `critique`, `hammer`). Waits up to `wait_seconds` (max 55) and returns opinions plus synthesis |
+| `get_session` | Status, opinions, synthesis and recorded outcomes of a session; can wait too |
+| `record_outcome` | Records what the seeker decided and how it turned out: `followed` (yes/partly/no), `verdict` (helped/partly/no_help/misleading), `outcome` (what happened and how it's known), optional `decision` and `credit` (counselors whose advice proved right). Call again if the story changes; every record is kept |
 
 A session: each counselor answers the case **independently and in parallel**,
 then the first counselor in council order that answered writes a **synthesis** (consensus,
@@ -29,6 +30,24 @@ is recorded and the council continues without it.
 
 Likely secrets (API keys, tokens, private keys) are redacted from cases and
 replies before they are sent to counselors or stored.
+
+**A minimum bar for cases.** A council can only be as good as its case, so
+thin cases are sent back to the seeker, with what's missing, before any
+counselor is called. Every case has a `kind`:
+
+| Kind | For | Must include |
+|---|---|---|
+| `bug` | Something is broken | `attempts` (what was tried) and `evidence` (the exact error, failing test output or logs) |
+| `decision` | Choosing a plan or between options | `constraints` |
+| `review` | Judging code, a design or a plan | `context` with the actual thing under review (200+ characters) |
+
+All cases need a real `problem` (80+ characters) and a specific `question`.
+
+**Outcomes.** Each answer reminds the seeker to call `record_outcome` once it
+knows how things went; the owner can also record one on the session page.
+Sessions show the latest verdict, and **Usage stats** counts how often each
+counselor's advice was credited. Outcomes are append-only: a later record adds
+to the story ("two weeks later it regressed") instead of replacing it.
 
 ## Develop and test locally
 

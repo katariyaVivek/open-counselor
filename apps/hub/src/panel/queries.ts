@@ -13,6 +13,8 @@ export interface SessionRow {
   opinions: number;
   errors: number;
   tokens: number;
+  /** Verdict of the latest recorded outcome, if any. */
+  verdict: string | null;
 }
 
 const LAST_EVENT =
@@ -35,7 +37,8 @@ export async function listSessions(
               ${LAST_EVENT} AS last_event,
               (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id AND t.kind = 'opinion') AS opinions,
               (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id AND t.kind = 'error') AS errors,
-              ${TOKENS_OF("t.session_id = s.id")} AS tokens
+              ${TOKENS_OF("t.session_id = s.id")} AS tokens,
+              (SELECT verdict FROM outcomes o WHERE o.session_id = s.id ORDER BY o.created_at DESC, o.rowid DESC LIMIT 1) AS verdict
          FROM sessions s JOIN cases c ON c.id = s.case_id
         WHERE (?1 IS NULL OR c.title LIKE ?1 ESCAPE '\\' OR c.brief_json LIKE ?1 ESCAPE '\\')
           AND (?2 IS NULL OR s.created_at < ?2)
@@ -54,6 +57,7 @@ export async function listSessions(
       opinions: number;
       errors: number;
       tokens: number;
+      verdict: string | null;
     }>();
   return results.map((r) => ({
     id: r.id,
@@ -66,6 +70,7 @@ export async function listSessions(
     opinions: r.opinions,
     errors: r.errors,
     tokens: r.tokens,
+    verdict: r.verdict,
   }));
 }
 
@@ -98,24 +103,14 @@ export interface EventRow {
   detail: string | null;
 }
 
-export interface DecisionRow {
-  createdAt: string;
-  decision: string;
-  reason: string | null;
-}
-
 export interface SessionExtras {
   events: EventRow[];
-  decisions: DecisionRow[];
-  outcomes: Array<{ createdAt: string; outcome: string }>;
   redactions: string[];
 }
 
 export async function sessionExtras(db: D1Database, sessionId: string, caseId: string): Promise<SessionExtras> {
-  const [events, decisions, outcomes, kase] = await db.batch([
+  const [events, kase] = await db.batch([
     db.prepare("SELECT created_at, event, detail FROM session_events WHERE session_id = ? ORDER BY created_at, rowid").bind(sessionId),
-    db.prepare("SELECT created_at, decision, reason FROM decisions WHERE session_id = ? ORDER BY created_at").bind(sessionId),
-    db.prepare("SELECT created_at, outcome FROM outcomes WHERE session_id = ? ORDER BY created_at").bind(sessionId),
     db.prepare("SELECT redactions FROM cases WHERE id = ?").bind(caseId),
   ]);
   const rows = <T>(r: D1Result<unknown>) => r.results as T[];
@@ -125,12 +120,6 @@ export async function sessionExtras(db: D1Database, sessionId: string, caseId: s
       event: e.event,
       detail: e.detail,
     })),
-    decisions: rows<{ created_at: string; decision: string; reason: string | null }>(decisions).map((d) => ({
-      createdAt: d.created_at,
-      decision: d.decision,
-      reason: d.reason,
-    })),
-    outcomes: rows<{ created_at: string; outcome: string }>(outcomes).map((o) => ({ createdAt: o.created_at, outcome: o.outcome })),
     redactions: JSON.parse(rows<{ redactions: string }>(kase)[0]?.redactions ?? "[]"),
   };
 }
@@ -145,6 +134,8 @@ export interface CounselorStat {
   inputTokens: number;
   outputTokens: number;
   lastSeen: string;
+  /** Times an outcome credited this counselor's advice as right. */
+  credited: number;
 }
 
 export async function counselorStats(db: D1Database): Promise<CounselorStat[]> {
@@ -154,7 +145,8 @@ export async function counselorStats(db: D1Database): Promise<CounselorStat[]> {
               SUM(kind = 'opinion') AS opinions, SUM(kind = 'synthesis') AS syntheses, SUM(kind = 'error') AS errors,
               COALESCE(SUM(json_extract(usage_json, '$.inputTokens')), 0) AS input_tokens,
               COALESCE(SUM(json_extract(usage_json, '$.outputTokens')), 0) AS output_tokens,
-              MAX(created_at) AS last_seen
+              MAX(created_at) AS last_seen,
+              (SELECT COUNT(*) FROM outcomes o, json_each(o.credit) j WHERE j.value = turns.counselor_id) AS credited
          FROM turns
         WHERE counselor_id <> 'moderator'
         GROUP BY counselor_id
@@ -170,6 +162,7 @@ export async function counselorStats(db: D1Database): Promise<CounselorStat[]> {
       input_tokens: number;
       output_tokens: number;
       last_seen: string;
+      credited: number;
     }>();
   return results.map((r) => ({
     counselorId: r.counselor_id,
@@ -181,5 +174,35 @@ export async function counselorStats(db: D1Database): Promise<CounselorStat[]> {
     inputTokens: r.input_tokens,
     outputTokens: r.output_tokens,
     lastSeen: r.last_seen,
+    credited: r.credited,
   }));
+}
+
+export interface OutcomeTotals {
+  sessions: number;
+  helped: number;
+  partly: number;
+  noHelp: number;
+  misleading: number;
+}
+
+/** Latest verdict per session, counted. */
+export async function outcomeTotals(db: D1Database): Promise<OutcomeTotals> {
+  const row = await db
+    .prepare(
+      `WITH latest AS (
+         SELECT verdict FROM outcomes o
+          WHERE o.rowid = (SELECT o2.rowid FROM outcomes o2 WHERE o2.session_id = o.session_id ORDER BY o2.created_at DESC, o2.rowid DESC LIMIT 1)
+       )
+       SELECT COUNT(*) AS sessions, SUM(verdict = 'helped') AS helped, SUM(verdict = 'partly') AS partly,
+              SUM(verdict = 'no_help') AS no_help, SUM(verdict = 'misleading') AS misleading FROM latest`,
+    )
+    .first<{ sessions: number; helped: number | null; partly: number | null; no_help: number | null; misleading: number | null }>();
+  return {
+    sessions: row?.sessions ?? 0,
+    helped: row?.helped ?? 0,
+    partly: row?.partly ?? 0,
+    noHelp: row?.no_help ?? 0,
+    misleading: row?.misleading ?? 0,
+  };
 }

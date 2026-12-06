@@ -25,9 +25,11 @@ type Structured = {
 };
 
 const baseCase = {
+  kind: "decision",
   title: "Pick a cache",
-  problem: "Our API reads are slow under load and we need a cache layer.",
+  problem: "Our API reads are slow under load (p95 900ms at 200 rps) and we need a cache layer in front of Postgres.",
   question: "Redis or an in-process LRU?",
+  constraints: "Two app instances; no new paid services.",
 };
 
 describe("hub http", () => {
@@ -58,7 +60,7 @@ describe("council sessions over MCP", () => {
   it("lists tools and counselors", async () => {
     const client = await connect();
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-    expect(tools).toEqual(["convene", "get_session", "list_counselors"]);
+    expect(tools).toEqual(["convene", "get_session", "list_counselors", "record_outcome"]);
     const res = await client.callTool({ name: "list_counselors", arguments: {} });
     const ids = (res.structuredContent as { counselors: Array<{ id: string }> }).counselors.map((c) => c.id);
     expect(ids).toEqual(expect.arrayContaining(["mock-a", "mock-b"]));
@@ -131,6 +133,88 @@ describe("council sessions over MCP", () => {
     const res = await client.callTool({ name: "convene", arguments: { ...baseCase, wait_seconds: 20 } });
     const s = res.structuredContent as Structured;
     expect(s.council).toEqual(["mock-a", "mock-b"]); // hidden mocks are excluded
+  });
+});
+
+describe("case quality gate", () => {
+  it("sends thin cases back without calling the council", async () => {
+    const client = await connect();
+    const before = await db.prepare("SELECT COUNT(*) AS n FROM cases").first<number>("n");
+    const res = await client.callTool({
+      name: "convene",
+      arguments: { kind: "bug", title: "Export broken", problem: "The export times out.", question: "Why does it time out?", wait_seconds: 0 },
+    });
+    expect(res.isError).toBe(true);
+    const msg = (res.content as Array<{ text: string }>)[0].text;
+    expect(msg).toContain("Case sent back");
+    expect(msg).toContain("evidence is required for a bug");
+    expect(msg).toContain("attempts is required");
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM cases").first<number>("n")).toBe(before);
+  });
+
+  it("passes a complete bug case and shows its evidence to counselors", async () => {
+    const client = await connect();
+    const res = await client.callTool({
+      name: "convene",
+      arguments: {
+        kind: "bug",
+        title: "Export times out",
+        problem: "The nightly export started timing out after the database moved to another region last week.",
+        question: "What should we check first?",
+        attempts: "Raised the statement timeout to 10 minutes; it still fails.",
+        evidence: "Error: canceling statement due to statement timeout\n    at export.ts:41",
+        counselors: ["mock-a", "mock-b"],
+        wait_seconds: 20,
+      },
+    });
+    const s = res.structuredContent as Structured;
+    expect(s.status).toBe("done");
+    const brief = await db
+      .prepare("SELECT c.brief_json FROM cases c JOIN sessions s ON s.case_id = c.id WHERE s.id = ?")
+      .bind(s.session_id)
+      .first<string>("brief_json");
+    expect(JSON.parse(brief!)).toMatchObject({ kind: "bug", evidence: expect.stringContaining("statement timeout") });
+  });
+});
+
+describe("outcomes", () => {
+  it("records outcomes append-only, validates credit, and reports them in get_session", async () => {
+    const client = await connect();
+    const conv = await client.callTool({ name: "convene", arguments: { ...baseCase, counselors: ["mock-a", "mock-b"], wait_seconds: 20 } });
+    const id = (conv.structuredContent as Structured).session_id;
+    expect((conv.content as Array<{ text: string }>).map((c) => c.text).join("\n")).toContain("call record_outcome");
+
+    const stranger = await client.callTool({
+      name: "record_outcome",
+      arguments: { session_id: id, followed: "yes", verdict: "helped", outcome: "Shipped Redis; p95 dropped to 120ms.", credit: ["nobody"] },
+    });
+    expect(stranger.isError).toBe(true);
+
+    const ok = await client.callTool({
+      name: "record_outcome",
+      arguments: {
+        session_id: id,
+        followed: "yes",
+        verdict: "helped",
+        decision: "Use Redis with a 60s TTL",
+        outcome: "Shipped Redis; load test p95 dropped from 900ms to 120ms. Token sk-abcdefghijklmnopqrstuvwx leaked here.",
+        credit: ["mock-a"],
+      },
+    });
+    expect((ok.content as Array<{ text: string }>)[0].text).toContain("followed, counsel helped; credit to mock-a");
+    await client.callTool({
+      name: "record_outcome",
+      arguments: { session_id: id, followed: "yes", verdict: "partly", outcome: "Two weeks later: cache stampedes at midnight; added jitter." },
+    });
+
+    const g = await client.callTool({ name: "get_session", arguments: { session_id: id } });
+    const outcomes = (g.structuredContent as { outcomes: Array<{ verdict: string; credit: string[]; decision: string | null; outcome: string; recorded_by: string }> }).outcomes;
+    expect(outcomes.map((o) => o.verdict)).toEqual(["helped", "partly"]);
+    expect(outcomes[0]).toMatchObject({ credit: ["mock-a"], decision: "Use Redis with a 60s TTL", recorded_by: "test-agent" });
+    expect(outcomes[0].outcome).not.toContain("sk-abcdefghijklmnopqrstuvwx");
+    expect((g.content as Array<{ text: string }>)[0].text).toContain("## Recorded outcomes");
+
+    await expect(db.prepare("UPDATE outcomes SET verdict = 'misleading'").run()).rejects.toThrow(/append-only/);
   });
 });
 

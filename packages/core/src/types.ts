@@ -2,8 +2,18 @@
 export const MODES = ["advise", "critique", "hammer"] as const;
 export type Mode = (typeof MODES)[number];
 
+/**
+ * What kind of case it is; decides which details are required.
+ * bug: something is broken. decision: choosing a plan or between options.
+ * review: an honest look at code, a design or a plan the seeker supplies.
+ */
+export const CASE_KINDS = ["bug", "decision", "review"] as const;
+export type CaseKind = (typeof CASE_KINDS)[number];
+
 /** Everything a council needs to know about the seeker's problem. */
 export interface CaseBrief {
+  /** Missing on cases recorded before case kinds existed. */
+  kind?: CaseKind;
   /** One line: what this case is about. */
   title: string;
   /** The problem or decision in front of the seeker. */
@@ -14,6 +24,8 @@ export interface CaseBrief {
   attempts?: string;
   /** Hard limits: deadlines, stack, things that cannot change. */
   constraints?: string;
+  /** Verbatim observations: error output, failing test output, logs, measurements. */
+  evidence?: string;
   /** The specific question the seeker wants answered. */
   question: string;
 }

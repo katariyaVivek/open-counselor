@@ -200,7 +200,7 @@ Seeker-side tools:
 - `convene(case, mode, council?, budget?)` opens a session and returns a synthesis
 - `ask(session, question)` sends a follow-up to the council
 - `rebut(session, argument)` pushes back and gets responses
-- `close(session, decision)` records what the seeker decided and why
+- `record_outcome(session, followed, verdict, outcome, credit?)` records what the seeker decided and how it turned out (shipped)
 
 Counselor-side:
 

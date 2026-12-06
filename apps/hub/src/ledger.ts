@@ -167,3 +167,83 @@ export async function getSessionSummary(db: D1Database, sessionId: string): Prom
     lastEventDetail: row.last_detail,
   };
 }
+
+export const VERDICTS = ["helped", "partly", "no_help", "misleading"] as const;
+export type Verdict = (typeof VERDICTS)[number];
+export const FOLLOWED = ["yes", "partly", "no"] as const;
+export type Followed = (typeof FOLLOWED)[number];
+
+export interface OutcomeRecord {
+  id: string;
+  sessionId: string;
+  createdAt: string;
+  outcome: string;
+  verdict: Verdict | null;
+  followed: Followed | null;
+  credit: string[];
+  recordedBy: string | null;
+  decision: string | null;
+}
+
+/** Records what was decided after a council and how it turned out. Both are new rows; nothing is overwritten. */
+export async function recordOutcome(
+  db: D1Database,
+  o: { sessionId: string; outcome: string; verdict: Verdict; followed: Followed; credit: string[]; recordedBy: string; decision?: string | null },
+): Promise<string> {
+  const id = crypto.randomUUID();
+  const at = now();
+  const stmts = [
+    db
+      .prepare("INSERT INTO outcomes (id, session_id, created_at, outcome, verdict, followed, credit, recorded_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(id, o.sessionId, at, o.outcome, o.verdict, o.followed, JSON.stringify(o.credit), o.recordedBy),
+  ];
+  if (o.decision) {
+    stmts.push(
+      db
+        .prepare("INSERT INTO decisions (id, session_id, created_at, decision, reason, recorded_by) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(id, o.sessionId, at, o.decision, null, o.recordedBy),
+    );
+  }
+  await db.batch(stmts);
+  return id;
+}
+
+export async function listOutcomes(db: D1Database, sessionId: string): Promise<OutcomeRecord[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT o.id, o.session_id, o.created_at, o.outcome, o.verdict, o.followed, o.credit, o.recorded_by, d.decision
+         FROM outcomes o LEFT JOIN decisions d ON d.id = o.id
+        WHERE o.session_id = ? ORDER BY o.created_at, o.rowid`,
+    )
+    .bind(sessionId)
+    .all<{
+      id: string;
+      session_id: string;
+      created_at: string;
+      outcome: string;
+      verdict: Verdict | null;
+      followed: Followed | null;
+      credit: string | null;
+      recorded_by: string | null;
+      decision: string | null;
+    }>();
+  return results.map((r) => ({
+    id: r.id,
+    sessionId: r.session_id,
+    createdAt: r.created_at,
+    outcome: r.outcome,
+    verdict: r.verdict,
+    followed: r.followed,
+    credit: r.credit ? JSON.parse(r.credit) : [],
+    recordedBy: r.recorded_by,
+    decision: r.decision,
+  }));
+}
+
+export const VERDICT_LABEL: Record<Verdict, string> = {
+  helped: "counsel helped",
+  partly: "partly helped",
+  no_help: "didn't help",
+  misleading: "counsel was wrong",
+};
+export const FOLLOWED_LABEL: Record<Followed, string> = { yes: "followed", partly: "partly followed", no: "not followed" };

@@ -181,6 +181,7 @@ against the local Workers runtime).
 | **M3** ✅ | Runner with `codex-cli` and `gemini-cli`; runner tokens; offline handling | A council includes a subscription-backed model running on a free VM |
 | **M4** | `claude-cli` adapter (after terms check), `critique` + `hammer` modes, `ask`, `close`, `search_records` | Full v0 tool set works end to end |
 | **M3.5** ✅ | Panel-managed councils: subscription sign-in through the server, encrypted API keys (Gemini, OpenRouter, OpenAI, Workers AI), model + reasoning effort per counselor, default council and order, server tokens with a one-command installer | The owner sets up and changes councils from a phone without a terminal |
+| **M3.6** ✅ | Case quality gate (case kinds with required evidence), outcome records (`record_outcome`, panel form, credit per counselor), sign-in phishing warning. Chosen by the council itself (session 144225bb) over repo clones and an Obsidian vault | Thin cases are sent back before any spend; outcomes show which counsel works |
 | **M5** | Budgets, seeker token management in the panel | Ready for daily use |
 
 ## What the owner needs to set up
