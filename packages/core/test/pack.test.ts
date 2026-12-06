@@ -25,7 +25,7 @@ describe("case packs", () => {
   it("rejects credentials with where they are, instead of redacting them", () => {
     const leaky: CasePack = {
       excerpts: [{ path: "src/config.ts", startLine: 10, content: "const a = 1;\nconst api_key = 'abcd1234efgh5678';\n" }],
-      diff: "+++ b/deploy.sh\n+export TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789AB\n",
+      diff: `+++ b/deploy.sh\n+export TOKEN=${"ghp" + "_"}abcdefghijklmnopqrstuvwxyz0123456789AB\n`,
     };
     const issues = checkPack(leaky).join("\n");
     expect(issues).toContain("src/config.ts:11 (assigned-secret)");
@@ -111,7 +111,7 @@ describe("case packs", () => {
     });
 
     it("scans excerpt paths without echoing them", () => {
-      const issues = checkPack(one("tmp/ghp_abcdefghijklmnopqrstuvwxyz0123456789AB.txt", "hello")).join();
+      const issues = checkPack(one(`tmp/${"ghp" + "_"}abcdefghijklmnopqrstuvwxyz0123456789AB.txt`, "hello")).join();
       expect(issues).toContain("excerpt 1's path");
       expect(issues).not.toContain("ghp_");
     });

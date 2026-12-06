@@ -3,12 +3,14 @@ import { redact } from "../src/redact.js";
 
 describe("redact", () => {
   it("removes common provider keys", () => {
+    // Assembled at runtime so secret scanners don't mistake these fakes for real keys.
+    const fill = (n: number) => "abcdefghijklmnopqrstuvwxyz0123456789".repeat(2).slice(0, n);
     const input = [
-      "anthropic sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123",
-      "openai sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ12",
-      "google AIzaSyA1234567890abcdefghijklmnopqrstuv",
-      "github ghp_abcdefghijklmnopqrstuvwxyz0123456789",
-      "aws AKIAIOSFODNN7EXAMPLE",
+      `anthropic ${["sk", "ant", "api03", fill(30)].join("-")}`,
+      `openai ${["sk", "proj", fill(26).toUpperCase()].join("-")}`,
+      `google ${"AIza" + "SyA" + fill(32)}`,
+      `github ${"ghp" + "_" + fill(36)}`,
+      `aws ${"AKIA" + "IOSFODNN7EXAMPLE".slice(0, 16)}`,
     ].join("\n");
     const { text, findings } = redact(input);
     expect(text).not.toMatch(/sk-ant-api03|sk-proj-ABC|AIzaSy|ghp_abc|AKIAIOSF/);
