@@ -166,6 +166,22 @@ claude mcp add --transport http open-counselor \
 Any MCP client that supports Streamable HTTP and custom headers works the same
 way: URL `.../mcp`, header `Authorization: Bearer <token>`.
 
+**Claude Code on the web (cloud sessions).** A `claude mcp add` on your own
+computer doesn't carry over to the cloud, and a token must never be committed.
+Instead:
+
+1. In the cloud environment's settings, add a **network secret** for your hub's
+   host (`open-counselor-hub.<your-subdomain>.workers.dev`): the agent token as
+   a Bearer token. The environment's proxy adds it to every request to the hub.
+2. Add an environment variable `OPEN_COUNSELOR_URL` with the hub's address
+   (`https://open-counselor-hub.<your-subdomain>.workers.dev`).
+3. Commit this repository's [`.mcp.json`](../../.mcp.json) (or the same file in
+   any other repository you want council access in). It reads the address from
+   `OPEN_COUNSELOR_URL`; the token is filled in by the proxy, or from
+   `OPEN_COUNSELOR_TOKEN` outside the cloud.
+
+New sessions in that environment then have the council's tools.
+
 Give each agent its own token: its name is recorded on every case it opens,
 it has its own daily count, and revoking it cuts off only that agent. Only a
 hash of each token is stored. Tokens in the older `SEEKER_TOKENS` secret keep
