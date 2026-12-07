@@ -6,7 +6,9 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "npm test --workspaces --if-present",
+    "setup": "node scripts/setup.mjs",
+    "deploy": "node scripts/setup.mjs",
+    "test": "npm test --workspaces --if-present && vitest run --root scripts",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },
   "allowScripts": {

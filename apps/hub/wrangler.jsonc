@@ -7,21 +7,22 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "observability": { "enabled": true },
 
-  // Records: append-only ledger. Create with `npx wrangler d1 create open-counselor`
-  // and paste the returned database_id here.
+  // Records: append-only ledger. `npm run setup` finds or creates this database
+  // in your account and writes its id to wrangler.local.jsonc (not committed),
+  // which is what deploys use. Leave the placeholder here.
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "open-counselor",
-      "database_id": "a9b6236a-ef4f-4eac-82da-06ce2128b6f3",
+      "database_id": "set-by-npm-run-setup",
       "migrations_dir": "migrations"
     }
   ],
 
   // OAuth connector state (registered apps, grants, tokens), managed by
-  // @cloudflare/workers-oauth-provider. Create with
-  // `npx wrangler kv namespace create OAUTH_KV` and paste the id here.
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "d1d187fa932b49a3b1193f766b9faf7f" }],
+  // @cloudflare/workers-oauth-provider. Like the database, `npm run setup`
+  // fills in your namespace's id in wrangler.local.jsonc.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "set-by-npm-run-setup" }],
 
   // One Durable Object per council session: holds progress, survives restarts.
   // RUNNERS: the single hub that runner processes connect to over WebSocket.
@@ -73,7 +74,8 @@
     }
   },
 
-  // Secrets (set with `npx wrangler secret put <NAME>`, never commit them):
+  // Secrets (`npm run setup` creates PANEL_TOKEN and KEYS_SECRET; set others with
+  // `npx wrangler secret put <NAME> --config wrangler.local.jsonc --env=""`, never commit them):
   //   GEMINI_API_KEY  optional, Google AI Studio key (free tier) to add a Gemini counselor
   //   PANEL_TOKEN     control panel login token (32+ random characters)
   //   RUNNER_TOKENS   JSON object mapping runner token -> runner name, e.g. {"<long-random>":"oracle-vm"}

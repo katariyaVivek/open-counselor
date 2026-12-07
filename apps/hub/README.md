@@ -135,32 +135,58 @@ Connect a client to `http://localhost:8787/mcp` (it signs in with your
 
 ## Deploy (Cloudflare free plan)
 
+From the repo root, one command:
+
 ```sh
-cd apps/hub
-npx wrangler login                      # or set CLOUDFLARE_API_TOKEN
-
-# 1. Create the ledger database; paste the printed database_id into wrangler.jsonc
-npx wrangler d1 create open-counselor
-npx wrangler d1 migrations apply DB --remote
-
-# OAuth connector state; paste the printed id into wrangler.jsonc (OAUTH_KV)
-npx wrangler kv namespace create OAUTH_KV
-
-# 2. Panel login and key encryption (32+ characters each, e.g. openssl rand -hex 32)
-npx wrangler secret put PANEL_TOKEN --env=""
-npx wrangler secret put KEYS_SECRET --env=""
-
-# 3. Deploy
-npm run deploy
+npm run setup
 ```
 
-Then connect your apps (see [Connect an agent](#connect-an-agent)).
+It installs dependencies if needed, opens Cloudflare's sign-in page (or uses
+`CLOUDFLARE_API_TOKEN`), then:
+
+1. finds or creates the D1 ledger database (`open-counselor`) and the OAuth KV
+   namespace, and writes their ids to `apps/hub/wrangler.local.jsonc`
+   (gitignored; the committed `wrangler.jsonc` keeps placeholders);
+2. applies database migrations;
+3. deploys, creating `PANEL_TOKEN` and `KEYS_SECRET` only if they don't exist;
+4. prints the panel and MCP URLs, and a new panel token once (save it).
+
+Run it again any time to redeploy (`npm run deploy` does the same). Every step
+checks what's already there, so a run that stopped halfway carries on, and
+existing secrets are never rotated. A hub set up with the old manual steps is
+adopted as is (it finds `open-counselor` and `OAUTH_KV` by name).
+
+| Option | |
+|---|---|
+| `npm run setup -- --dry-run` | Show what it would do; only reads your account, changes nothing |
+| `npm run setup -- --rotate-panel-token` | New panel token (logs every browser out), e.g. if you lost it |
+
+If your login sees several Cloudflare accounts, set `CLOUDFLARE_ACCOUNT_ID`.
+A brand-new account may first need a workers.dev subdomain: open **Workers &
+Pages** in the dashboard once.
+
+<details><summary>By hand, without the script</summary>
+
+```sh
+cd apps/hub
+npx wrangler login
+npx wrangler d1 create open-counselor            # note the database_id
+npx wrangler kv namespace create open-counselor-oauth   # note the id
+cp wrangler.jsonc wrangler.local.jsonc           # put both ids in this copy
+npx wrangler d1 migrations apply DB --remote --config wrangler.local.jsonc --env=""
+npx wrangler secret put PANEL_TOKEN --config wrangler.local.jsonc --env=""   # openssl rand -hex 32
+npx wrangler secret put KEYS_SECRET --config wrangler.local.jsonc --env=""
+npx wrangler deploy --config wrangler.local.jsonc --env=""
+```
+
+</details>
 
 The hub is then at `https://open-counselor-hub.<your-subdomain>.workers.dev`.
-Check `GET /health`.
+Check `GET /health`, open `/panel` and follow **Get started**.
 
 Counselor models are configured in `wrangler.jsonc` (`WORKERS_AI_MODELS`,
-`GEMINI_MODEL`). Model catalogs change; adjust the ids there if one is retired.
+`GEMINI_MODEL`). Model catalogs change; adjust the ids there if one is retired,
+then run `npm run setup` again.
 
 ## Connect an agent
 
@@ -283,7 +309,8 @@ JavaScript.
   <img src="../../docs/screenshots/1-sessions-light.png" width="200" alt="Sessions list">
 </p>
 
-Secrets (set with `npx wrangler secret put <NAME> --env=""`):
+Secrets (`npm run setup` creates the first two; set others with
+`npx wrangler secret put <NAME> --config wrangler.local.jsonc --env=""` in `apps/hub`):
 
 | Secret | |
 |---|---|
