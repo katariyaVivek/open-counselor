@@ -144,7 +144,7 @@ const SECURITY_HEADERS: Record<string, string> = {
 export function page(
   title: string,
   body: Raw,
-  opts: { status?: number; nav?: "sessions" | "council" | "connections" | null; refreshSeconds?: number; headers?: Record<string, string> } = {},
+  opts: { status?: number; nav?: "sessions" | "council" | "connections" | "oversight" | null; refreshSeconds?: number; headers?: Record<string, string> } = {},
 ): Response {
   const nav =
     opts.nav === null
@@ -155,6 +155,7 @@ export function page(
           <a href="/panel" class="${opts.nav === "sessions" ? "on" : ""}">Sessions</a>
           <a href="/panel/council" class="${opts.nav === "council" ? "on" : ""}">Council</a>
           <a href="/panel/connections" class="${opts.nav === "connections" ? "on" : ""}">Connections</a>
+          <a href="/panel/oversight" class="${opts.nav === "oversight" ? "on" : ""}">Oversight</a>
           <form method="post" action="/panel/logout"><button class="link">Log out</button></form>
         </nav>`;
   const doc = html`<!DOCTYPE html>

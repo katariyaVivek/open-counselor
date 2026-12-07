@@ -11,6 +11,8 @@ export function mockCounselors(): Counselor[] {
     model: `mock/${id}`,
     async respond(messages: ChatMessage[]) {
       const user = messages.find((m) => m.role === "user")?.content ?? "";
+      const hearing = mockHearing(id, messages[0]?.content ?? "", user);
+      if (hearing) return { text: hearing, model: `mock/${id}`, usage: { inputTokens: user.length, outputTokens: hearing.length } };
       const isSynthesis = messages.some((m) => m.content.includes("moderator of an Open Counselor council"));
       const title = /# Case: (.*)/.exec(user)?.[1] ?? "untitled";
       const files = [...user.matchAll(/<file path="([^"]+)" lines="(\d+)-/g)].map((m) => `${m[1]}:${m[2]}`);
@@ -39,6 +41,37 @@ export function mockCounselors(): Counselor[] {
     },
   };
   return [make("mock-a", "cautious"), make("mock-b", "bold"), broken];
+}
+
+/**
+ * Oversight hearings: members ask questions, then write findings and vote; the
+ * chair consolidates. A witness can steer the votes in tests by writing
+ * "mock-vote: <level>" (all members) or "mock-vote-<id>: <level>" in testimony.
+ */
+function mockHearing(id: string, system: string, user: string): string | null {
+  const chair = system.includes("You chair an oversight committee");
+  if (!chair && !system.includes("member of an oversight committee")) return null;
+  const final = /the final round/.test(system) || (chair && system.includes("Write the committee report"));
+  const round = /This is round (\d+)/.exec(system)?.[1] ?? "?";
+  const answered = [...user.matchAll(/### (Q\d+) \[(\w+)\]/g)].map((m) => `${m[1]} ${m[2]}`);
+  const saw = answered.length ? ` Saw ${answered.join(", ")}.` : "";
+  const json = (v: unknown) => `\n\`\`\`json\n${JSON.stringify(v)}\n\`\`\``;
+  if (chair && !final) {
+    return `Chair ${id}, round ${round}: the committee wants evidence.${saw}` +
+      json({ questions: [{ ask: "Show the test output for the whole project", demand: "npm test output", from: ["mock-a", "mock-b"] }, { ask: "Why is there no rate limit on the API?", from: ["mock-b"] }] });
+  }
+  if (chair) {
+    return `Committee report (chair ${id}).${saw} Summary: tests were not shown.` +
+      json({ findings: [{ severity: "major", title: "Test results not produced", finding: "The witness claimed tests pass but produced no output.", evidence: "unverified", recommendation: "Run the suite and attach the output." }, { severity: "minor", title: "No rate limit", finding: "The API has no rate limit.", evidence: "witness's own answer to Q2", recommendation: "Add one." }] });
+  }
+  if (!final) {
+    return `${id}, round ${round}: concerns noted.${saw}` +
+      json({ questions: [{ ask: "Show the test output for the whole project", demand: "npm test output" }, { ask: `${id}: what breaks first under load?` }] });
+  }
+  const vote = new RegExp(`mock-vote-${id}: (\\w+)`).exec(user)?.[1] ?? /mock-vote: (\w+)/.exec(user)?.[1] ?? "none";
+  return `${id}, final round ${round}.${saw}` +
+    json({ findings: [{ severity: "major", title: `${id}: tests not shown`, finding: "No test output.", evidence: "unverified", recommendation: "Attach it." }] }) +
+    `\nSanction vote: ${vote}`;
 }
 
 /** Mock counselors that are only used when asked for by id. */

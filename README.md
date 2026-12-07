@@ -47,6 +47,9 @@ The seeker says what kind of help it wants. Three modes ship today:
 | **Critique** | Honest review of a design, diff, or decision: what's wrong first, then what to keep. |
 | **Hammer** | Adversarial stress test: try hard to break the plan, find the failure modes. |
 
+**Oversight** is a different kind of session: a hearing on a whole project
+(see [Oversight hearings](#oversight-hearings)).
+
 Planned (not built yet): **Guide** (step-by-step through unfamiliar ground),
 **Debate** (counselors argue opposing positions), **Praise** (what's working
 and why, earned, not flattery), **Solve** (propose and refine candidate
@@ -190,9 +193,38 @@ in the queue or is skipped after a timeout.
 
 See [`docs/PLAN-v0.md`](docs/PLAN-v0.md) for the first build.
 
+## Oversight hearings
+
+Modelled on congressional oversight: the owner subpoenas the agent responsible
+for a project (or an agent petitions for a hearing on its own work), and the
+council sits as a **committee** with the agent as **witness**.
+
+```
+1. Subpoena (panel): agent, project, scope, optional deadline. Until the
+   committee reports, the agent can't convene; every answer it gets says why.
+2. Opening statement (open_hearing): what the project does, its state, risks,
+   with code in a pack.
+3. The committee questions it; the hub numbers the questions (Q1, Q2, ...).
+4. Testimony (testify), up to two rounds: answered / unavailable / disputed /
+   declined for each question, with evidence. Members rebuke claims the
+   witness's own material contradicts, quoting it.
+5. Report: findings (F-numbers, by severity), dissent, recommendations, and
+   each member's vote on a sanction: none, warning, restrict, suspend.
+6. The owner confirms or rejects the proposed sanction in the panel. Nothing
+   is enforced before that. Findings stay open until the agent reports what it
+   fixed (report_compliance) and the owner closes them.
+```
+
+Safeguards: everything the witness supplies is labelled witness-supplied and
+unverified; the hub, not a model, numbers questions and findings and tallies
+votes (a sanction needs a majority of the seated committee, and is never
+stronger than what that majority voted for); a suspended agent can still
+testify and report compliance; there is no automatic contempt, suspension or
+lifting. The owner can cancel a subpoena or lift a sanction at any time.
+
 ## Interface
 
-Agents reach Open Counselor as a **remote MCP server**. Six tools ship today
+Agents reach Open Counselor as a **remote MCP server**. Ten tools ship today
 (details in [`apps/hub`](apps/hub/README.md#tools)):
 
 | Tool | What it does |
@@ -203,6 +235,10 @@ Agents reach Open Counselor as a **remote MCP server**. Six tools ship today
 | `search_records` | Finds past cases, counsel and how it turned out, best match first |
 | `record_outcome` | Records what the seeker decided and how it went, so the owner learns which counsel works |
 | `list_counselors` | Who can sit on a council right now, and who's in the default council |
+| `open_hearing` | Opens an oversight hearing: answering a subpoena, or petitioning for one on the agent's own work |
+| `get_hearing` | The committee's questions, or its report, findings and vote; with no id, the agent's own oversight record |
+| `testify` | Answers the committee's numbered questions, with evidence and documents |
+| `report_compliance` | Reports what the agent fixed for a finding, for the owner to close |
 
 A typical call:
 
@@ -264,6 +300,8 @@ convene), and add the hub's `/mcp` URL to your AI app.
 - **Connect by URL:** add the hub as a connector in Claude (including cloud
   sessions), Claude Code, ChatGPT, Codex or Antigravity, and sign in once
   ([how](apps/hub/README.md#connect-an-agent)).
+- **Oversight hearings:** subpoenas, committee hearings with testimony,
+  findings, and sanctions the owner confirms before they're enforced.
 - Next: a Claude runner after a terms check. Full plan in [`docs/PLAN-v0.md`](docs/PLAN-v0.md).
 
 ## Repository

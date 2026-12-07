@@ -21,7 +21,8 @@ import { z } from "zod";
 import { availableCounselors, chooseCouncil, MAX_COUNCIL } from "./counselors/registry.js";
 import type { HubEnv } from "./env.js";
 import { FOLLOWED, FOLLOWED_LABEL, getSessionSummary, recordCase, recordOutcome, recordSession, VERDICT_LABEL, VERDICTS } from "./ledger.js";
-import { checkRound } from "./limits.js";
+import { registerOversightTools, withOversight } from "./hearing-tools.js";
+import { checkAccess, getHearing } from "./oversight.js";
 import { hitLines, MAX_WAIT_SECONDS, text, waitAndReport } from "./report.js";
 import { searchRecords } from "./search.js";
 
@@ -117,6 +118,12 @@ const CONVENE_EXAMPLE = JSON.stringify({
 
 export function createServer(): McpServer {
   const server = new McpServer({ name: "open-counselor", version: "0.1.0" });
+  // Every tool answer carries the agent's oversight notice (subpoenas, sanctions, open findings).
+  const register = server.registerTool.bind(server);
+  (server as { registerTool: unknown }).registerTool = (name: string, config: unknown, cb: (...args: unknown[]) => Promise<ToolResult>) =>
+    (register as (n: string, c: unknown, f: (...args: unknown[]) => Promise<ToolResult>) => unknown)(name, config, async (...args) =>
+      withOversight(seekerName(), await cb(...args)),
+    );
 
   server.registerTool(
     "list_counselors",
@@ -202,7 +209,7 @@ export function createServer(): McpServer {
         ...(pack ? checkPack(pack).map((message) => ({ field: "pack", message })) : []),
       ];
       if (issues.length) return sentBack("Case", issues, { kind: input.kind, redactions: findings.length });
-      const allowed = await checkRound(env.DB, seekerName());
+      const allowed = await checkAccess(env.DB, seekerName(), "council");
       if (!allowed.ok) return fail(allowed.error);
       const choice = await chooseCouncil(env, input.counselors);
       if (!choice.ok) return fail(choice.error);
@@ -233,7 +240,13 @@ export function createServer(): McpServer {
         wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).default(0),
       }),
     },
-    async ({ session_id, wait_seconds }) => waitAndReport(session_id, wait_seconds),
+    async ({ session_id, wait_seconds }) => {
+      const result = await waitAndReport(session_id, wait_seconds);
+      if (await getHearing(env.DB, session_id)) {
+        result.content.unshift(text(`This session is an oversight hearing: get_hearing with hearing_id "${session_id}" shows its questions and report.`));
+      }
+      return result;
+    },
   );
 
   server.registerTool(
@@ -351,7 +364,7 @@ export function createServer(): McpServer {
         ...(pack ? checkPack(pack).map((message) => ({ field: "pack", message })) : []),
       ];
       if (issues.length) return sentBack("Follow-up", issues, { redactions: findings.length });
-      const allowed = await checkRound(env.DB, seekerName());
+      const allowed = await checkAccess(env.DB, seekerName(), "council");
       if (!allowed.ok) return fail(allowed.error);
 
       const started = await session.followUp({
@@ -417,6 +430,8 @@ export function createServer(): McpServer {
       };
     },
   );
+
+  registerOversightTools(server, { seekerName, packSchema, toPack: toPack as (p: never) => CasePack | undefined });
 
   return server;
 }

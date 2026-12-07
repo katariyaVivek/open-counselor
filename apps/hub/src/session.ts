@@ -2,10 +2,20 @@ import { DurableObject } from "cloudflare:workers";
 import {
   followUpMessages,
   followUpSynthesisMessages,
+  HEARING_MAX_ROUNDS,
+  hearingChairMessages,
+  hearingMemberMessages,
   MAX_ROUNDS,
   opinionMessages,
+  parseBallot,
   redact,
+  reportFindings,
+  roundQuestions,
   synthesisMessages,
+  tallyVotes,
+  type HearingBrief,
+  type HearingRound,
+  type Testimony,
   type CaseBrief,
   type CasePack,
   type ChatMessage,
@@ -20,6 +30,7 @@ import { findCounselor, type CounselorSpec } from "./counselors/registry.js";
 import type { HubEnv } from "./env.js";
 import { listTurns, recordCounselor, recordEvent, recordFollowUp, recordTurn } from "./ledger.js";
 import { isPaused } from "./limits.js";
+import { recordQuestions, recordReport, recordTestimony } from "./oversight.js";
 
 export const COUNSELOR_TIMEOUT_MS = 120_000;
 const MAX_ATTEMPTS = 5;
@@ -51,7 +62,30 @@ export interface SessionState {
   packRounds?: number[];
   /** When stored packs are deleted (epoch ms), set when a round ends. */
   cleanupAt?: number;
+  /** Set when this session is an oversight hearing. */
+  hearing?: HearingState;
 }
+
+export interface HearingState {
+  /** Without its pack (stored with round 1's). */
+  brief: Omit<HearingBrief, "pack">;
+  /** One per round; testimony without its pack (stored with that round's). */
+  rounds: HearingRound[];
+  /** The committee asked no questions last round, so the next testimony is the last. */
+  committeeDone?: boolean;
+  /** The committee's report is filed. */
+  reported?: boolean;
+}
+
+export interface TestifyInput {
+  testimony: Omit<Testimony, "pack">;
+  pack?: CasePack;
+  manifest: PackManifest | null;
+  seeker: string;
+  redactions: string[];
+}
+
+export type TestifyResult = { ok: true; round: number; final: boolean } | { ok: false; error: string };
 
 export interface FollowUpInput {
   /** Without its pack: passed separately, like a case's. */
@@ -74,6 +108,8 @@ export interface StartInput {
   pack?: CasePack;
   council: string[];
   specs?: Record<string, CounselorSpec>;
+  /** Makes this session an oversight hearing; its pack goes in `pack`. */
+  hearing?: Omit<HearingBrief, "pack">;
 }
 
 /**
@@ -85,9 +121,10 @@ export class CouncilSession extends DurableObject<HubEnv> {
   async start(input: StartInput): Promise<void> {
     const existing = await this.ctx.storage.get<SessionState>("state");
     if (existing) return; // idempotent
-    const { pack, ...rest } = input;
+    const { pack, hearing, ...rest } = input;
     const state: SessionState = {
       ...rest,
+      ...(hearing ? { hearing: { brief: { ...hearing, pack: undefined } as HearingState["brief"], rounds: [{ round: 1, questions: [], final: false }] } } : {}),
       brief: { ...rest.brief, pack: undefined },
       convened: rest.council,
       phase: "opinions",
@@ -102,11 +139,87 @@ export class CouncilSession extends DurableObject<HubEnv> {
     await this.ctx.storage.setAlarm(Date.now());
   }
 
-  async status(): Promise<{ phase: Phase; answered: string[]; council: string[]; convened: string[]; round: number } | null> {
+  async status(): Promise<{
+    phase: Phase;
+    answered: string[];
+    council: string[];
+    convened: string[];
+    round: number;
+    hearing?: { final: boolean; committeeDone: boolean; reported: boolean };
+  } | null> {
     const s = await this.ctx.storage.get<SessionState>("state");
-    return s
-      ? { phase: s.phase, answered: s.answered, council: s.council, convened: s.convened ?? s.council, round: s.round ?? 1 }
-      : null;
+    if (!s) return null;
+    const h = s.hearing;
+    return {
+      phase: s.phase,
+      answered: s.answered,
+      council: s.council,
+      convened: s.convened ?? s.council,
+      round: s.round ?? 1,
+      ...(h ? { hearing: { final: !!h.rounds.at(-1)?.final, committeeDone: !!h.committeeDone, reported: !!h.reported } } : {}),
+    };
+  }
+
+  /**
+   * The witness's testimony opens the next hearing round. It is the last one
+   * when the witness rests, the committee asked nothing more, or it is round
+   * HEARING_MAX_ROUNDS; that round ends in the report. Like followUp, the
+   * ledger row goes in first so two racing calls can't both start a round.
+   */
+  async testify(input: TestifyInput): Promise<TestifyResult> {
+    const state = await this.ctx.storage.get<SessionState>("state");
+    const h = state?.hearing;
+    if (!state || !h) return { ok: false, error: "no such hearing" };
+    if (h.reported) return { ok: false, error: "the committee has filed its report, so the hearing is closed; get_hearing shows the findings" };
+    if (state.phase === "failed") return { ok: false, error: "this hearing failed (no committee member answered); the owner can subpoena you again" };
+    if (state.phase !== "done") return { ok: false, error: "the committee is still deliberating; wait for its questions (get_hearing), then testify" };
+    const round = (state.round ?? 1) + 1;
+    if (round > HEARING_MAX_ROUNDS) return { ok: false, error: "this hearing has had all its rounds" };
+    const asked = h.rounds.find((r) => r.round === round - 1)?.questions ?? [];
+    const ids = new Set(asked.map((q) => q.id));
+    const unknown = input.testimony.answers.filter((a) => !ids.has(a.question)).map((a) => a.question);
+    if (unknown.length) {
+      return { ok: false, error: `not questions from the last round: ${unknown.join(", ")}. The open questions are ${asked.map((q) => q.id).join(", ") || "none"}.` };
+    }
+    const seen = new Set<string>();
+    const twice = input.testimony.answers.filter((a) => (seen.has(a.question) ? true : (seen.add(a.question), false))).map((a) => a.question);
+    if (twice.length) return { ok: false, error: `answered more than once: ${[...new Set(twice)].join(", ")}` };
+
+    const final = input.testimony.rest || round === HEARING_MAX_ROUNDS || !!h.committeeDone;
+    const notes = [
+      input.testimony.statement,
+      ...input.testimony.answers.map((a) => `${a.question} [${a.disposition}]: ${a.answer}${a.evidence ? `\nEvidence: ${a.evidence}` : ""}`),
+    ].filter(Boolean).join("\n\n");
+    try {
+      await recordFollowUp(this.env.DB, {
+        sessionId: state.sessionId,
+        round,
+        seeker: input.seeker,
+        followUp: { round, notes: notes.slice(0, 60_000), question: final ? "Testimony (final round: findings and vote)" : "Testimony" },
+        redactions: input.redactions,
+        manifest: input.manifest,
+        council: state.convened ?? state.council,
+      });
+    } catch {
+      return { ok: false, error: `round ${round} of this hearing was already started` };
+    }
+    await recordTestimony(this.env.DB, state.sessionId, round, input.testimony.answers);
+    if (input.pack) await this.savePack(state, round, input.pack);
+    h.rounds.push({ round, testimony: { ...input.testimony, pack: undefined }, questions: [], final });
+    const convened = state.convened ?? state.council;
+    Object.assign(state, {
+      convened,
+      council: convened,
+      round,
+      phase: "opinions",
+      answered: [],
+      attempts: 0,
+      cleanupAt: undefined,
+    } satisfies Partial<SessionState>);
+    await this.ctx.storage.put("state", state);
+    await recordEvent(this.env.DB, state.sessionId, "follow_up", `round ${round}: testimony${final ? " (final)" : ""}`);
+    await this.ctx.storage.setAlarm(Date.now());
+    return { ok: true, round, final };
   }
 
   /**
@@ -117,6 +230,7 @@ export class CouncilSession extends DurableObject<HubEnv> {
   async followUp(input: FollowUpInput): Promise<FollowUpResult> {
     const state = await this.ctx.storage.get<SessionState>("state");
     if (!state) return { ok: false, error: "no such session" };
+    if (state.hearing) return { ok: false, error: "this session is an oversight hearing: the witness answers with testify, not follow_up" };
     if (state.phase === "failed") return { ok: false, error: "this session failed (no counselor answered), so there is nothing to follow up on; convene a new case" };
     if (state.phase !== "done") return { ok: false, error: "the council is still working on this session; wait for it to finish (get_session), then follow up" };
     const round = (state.round ?? 1) + 1;
@@ -255,7 +369,13 @@ export class CouncilSession extends DurableObject<HubEnv> {
     const pending = state.council.filter((id) => !state.answered.includes(id));
     const { brief, followUps, packLost } = await this.loadRounds(state);
     let messagesFor: (id: string) => ChatMessage[];
-    if (round === 1) {
+    if (state.hearing) {
+      const { hbrief, rounds } = await this.hearingRecord(state);
+      const final = !!rounds.at(-1)?.final;
+      const turns = round > 1 ? await listTurns(this.env.DB, state.sessionId) : [];
+      const ownLast = (id: string) => turns.filter((t) => t.round < round && t.kind === "opinion" && t.counselorId === id).at(-1)?.content ?? null;
+      messagesFor = (id) => hearingMemberMessages(hbrief, rounds, round, final, ownLast(id));
+    } else if (round === 1) {
       const messages = opinionMessages(brief, state.mode);
       messagesFor = () => messages;
     } else {
@@ -298,12 +418,101 @@ export class CouncilSession extends DurableObject<HubEnv> {
       }),
     );
 
-    await recordEvent(this.env.DB, state.sessionId, "round_completed", round === 1 ? "round 1: independent opinions" : `round ${round}: follow-up opinions`);
+    const label = state.hearing
+      ? `round ${round}: committee ${round === 1 ? "questions on the opening statement" : "assessment of testimony"}`
+      : round === 1 ? "round 1: independent opinions" : `round ${round}: follow-up opinions`;
+    await recordEvent(this.env.DB, state.sessionId, "round_completed", label);
     state.phase = "synthesis";
     await this.ctx.storage.put("state", state);
   }
 
+  /** The hearing record with whatever packs are still held. */
+  private async hearingRecord(state: SessionState): Promise<{ hbrief: HearingBrief; rounds: HearingRound[] }> {
+    const h = state.hearing!;
+    const pack = (r: number) => ((state.packRounds ?? []).includes(r) || r === 1 ? this.loadPack(r) : Promise.resolve(undefined));
+    const hbrief: HearingBrief = { ...h.brief, pack: await pack(1) };
+    const rounds = await Promise.all(
+      h.rounds.map(async (r) => (r.testimony ? { ...r, testimony: { ...r.testimony, pack: await pack(r.round) } } : r)),
+    );
+    return { hbrief, rounds };
+  }
+
+  /**
+   * The chair consolidates the members' answers; then the hub numbers the
+   * questions, or on the final round reads the findings and tallies the votes
+   * and files the report. A chair answer already recorded (an earlier attempt
+   * that failed later) is reused, so a retry never asks or files twice.
+   */
+  private async runHearingSynthesis(state: SessionState): Promise<void> {
+    const h = state.hearing!;
+    const round = state.round ?? 1;
+    const current = h.rounds.find((r) => r.round === round)!;
+    const rank = (id: string) => state.council.indexOf(id);
+    const turns = await listTurns(this.env.DB, state.sessionId);
+    const opinions = turns
+      .filter((t) => t.round === round && t.kind === "opinion")
+      .sort((a, b) => rank(a.counselorId) - rank(b.counselorId));
+    const members = opinions.map((o) => ({ counselorId: o.counselorId, text: o.content }));
+
+    if (members.length === 0 && round === 1) {
+      await this.finish(state, "failed", "no committee member answered");
+      return;
+    }
+
+    let chair: { counselorId: string; text: string } | null = null;
+    const recorded = turns.find((t) => t.round === round && t.kind === "synthesis");
+    if (recorded) chair = { counselorId: recorded.counselorId, text: recorded.content };
+    else if (members.length > 1) {
+      const { hbrief, rounds } = await this.hearingRecord(state);
+      const messages = hearingChairMessages(hbrief, rounds, round, current.final, members);
+      const errors: string[] = [];
+      for (const op of opinions) {
+        const counselor = await findCounselor(this.env, op.counselorId, state.specs?.[op.counselorId]);
+        if (!counselor) continue;
+        try {
+          const reply = await this.ask(counselor, messages);
+          const text = redact(reply.text).text;
+          await recordTurn(this.env.DB, { sessionId: state.sessionId, round, counselorId: counselor.id, kind: "synthesis", content: text, model: reply.model, usage: reply.usage ?? null });
+          chair = { counselorId: counselor.id, text };
+          break;
+        } catch (err) {
+          errors.push(`${counselor.id}: ${errorMessage(err)}`);
+        }
+      }
+      if (!chair) {
+        await recordTurn(this.env.DB, { sessionId: state.sessionId, round, counselorId: "chair", kind: "error", content: `chair failed: ${errors.join("; ")}`, model: null, usage: null });
+      }
+    }
+
+    if (current.final) {
+      const findings = reportFindings(chair, members);
+      const ballots = Object.fromEntries(members.map((m) => [m.counselorId, parseBallot(m.text)]));
+      const tally = tallyVotes(state.council, ballots);
+      await recordReport(this.env.DB, { hearingId: state.sessionId, witness: h.brief.witness, round, tally, findings });
+      h.reported = true;
+      const outcome = tally.inconclusive ? "vote inconclusive" : tally.proposed === "none" ? "no sanction" : `proposed sanction: ${tally.proposed}, awaiting the owner`;
+      await this.finish(state, "done", `round ${round}: report filed; ${findings.length} finding(s); ${outcome}`);
+      return;
+    }
+
+    const first = h.rounds.reduce((n, r) => n + r.questions.length, 0) + 1;
+    const questions = roundQuestions(chair, members, first);
+    await recordQuestions(this.env.DB, state.sessionId, round, questions);
+    current.questions = questions;
+    h.committeeDone = questions.length === 0;
+    await this.finish(
+      state,
+      "done",
+      members.length === 0
+        ? `round ${round}: no committee member answered; the next testimony is final`
+        : questions.length
+          ? `round ${round}: ${questions.length} question(s) for the witness`
+          : `round ${round}: no further questions; the next testimony is final`,
+    );
+  }
+
   private async runSynthesis(state: SessionState): Promise<void> {
+    if (state.hearing) return this.runHearingSynthesis(state);
     const round = state.round ?? 1;
     // Council order is preference order (strongest first), so the moderator is
     // the first counselor in that order that answered, not the fastest one.
