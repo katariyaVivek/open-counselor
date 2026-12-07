@@ -60,6 +60,35 @@ function geminiCliAdapter(bin = "gemini", model) {
     }
   };
 }
+function claudeCodeAdapter(bin = "claude", model, effort, id = "claude-code") {
+  return {
+    id,
+    bin,
+    args: () => [
+      "--print",
+      "--output-format",
+      "json",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--no-session-persistence",
+      ...model ? ["--model", model] : [],
+      ...effort ? ["--effort", effort] : []
+    ],
+    parse: (stdout) => {
+      const start = stdout.indexOf("{");
+      if (start < 0) return stdout.trim();
+      let json;
+      try {
+        json = JSON.parse(stdout.slice(start));
+      } catch {
+        return stdout.trim();
+      }
+      if (json.is_error === true) throw new Error(`claude-code: ${typeof json.result === "string" ? json.result : String(json.subtype ?? "error")}`);
+      return typeof json.result === "string" ? json.result.trim() : "";
+    }
+  };
+}
 var MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 function exec(bin, args, opts) {
   return new Promise((resolve, reject) => {
@@ -246,6 +275,34 @@ function geminiCliDriver(bin = "gemini", model) {
     }
   };
 }
+var CLAUDE_CODE_MODELS = [
+  { slug: "opus", name: "Claude Opus (latest)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+  { slug: "sonnet", name: "Claude Sonnet (latest)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+  { slug: "haiku", name: "Claude Haiku (latest)", efforts: [] }
+];
+function claudeCodeDriver(bin = "claude") {
+  const loggedIn = async () => {
+    try {
+      const res = await exec(bin, ["auth", "status", "--json"], { input: "", cwd: tmpdir2(), timeoutMs: 2e4, env: childEnv() });
+      const start = res.stdout.indexOf("{");
+      if (start < 0) return res.code === 0 ? null : false;
+      const json = JSON.parse(res.stdout.slice(start));
+      return typeof json.loggedIn === "boolean" ? json.loggedIn : null;
+    } catch {
+      return null;
+    }
+  };
+  return {
+    cli: "claude-code",
+    bin,
+    adapter: (model, effort) => claudeCodeAdapter(bin, model, effort),
+    async inspect() {
+      const version = await detectVersion(bin);
+      if (!version) return null;
+      return { cli: "claude-code", version, loggedIn: await loggedIn(), models: CLAUDE_CODE_MODELS };
+    }
+  };
+}
 
 // src/config.ts
 function loadConfig(env = process.env) {
@@ -256,16 +313,24 @@ function loadConfig(env = process.env) {
   return {
     hubUrl,
     token,
-    clis: (env.OC_CLIS ?? env.OC_COUNSELORS ?? "codex,gemini-cli").split(",").map((s) => s.trim()).filter(Boolean),
+    clis: (env.OC_CLIS ?? env.OC_COUNSELORS ?? "codex,gemini-cli,claude-code").split(",").map((s) => s.trim()).filter((s) => s && s !== "none"),
     maxConcurrency: Math.max(1, Number(env.OC_MAX_CONCURRENCY ?? 3) || 3),
     codexBin: env.OC_CODEX_BIN ?? "codex",
     geminiBin: env.OC_GEMINI_BIN ?? "gemini",
-    geminiModel: env.OC_GEMINI_MODEL || void 0
+    geminiModel: env.OC_GEMINI_MODEL || void 0,
+    claudeBin: env.OC_CLAUDE_BIN ?? "claude"
   };
 }
 function runnerSocketUrl(hubUrl) {
   return `${hubUrl.replace(/^http/, "ws")}/runner`;
 }
+
+// ../../packages/core/src/redact.ts
+var SECRET_NAME = "(?:\\b|_)(?:api[_-]?key|secret(?:[_-]?access[_-]?key)?|token|password|passwd|access[_-]?key|client[_-]?secret)";
+var ASSIGNED_SECRET = new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*["']?)([^\\s"'\`,;]{8,})`, "gi");
+
+// ../../packages/core/src/pack.ts
+var BLOCK_SCALAR = new RegExp(`${SECRET_NAME}["']?\\s*:\\s*[|>][-+]?\\s*$`, "i");
 
 // ../../packages/core/src/runner-protocol.ts
 var RUNNER_PROTOCOL_VERSION = 2;
@@ -278,6 +343,14 @@ ${m.content}
 ${m.content}
 </previous_answer>` : m.content).join("\n\n");
 }
+
+// ../../packages/core/src/case-check.ts
+var MIN_REVIEW_CONTEXT_CHARS = 200;
+var CASE_REQUIREMENTS = {
+  bug: "attempts (what you tried and what happened) and evidence (the exact error, failing test output or logs, pasted verbatim)",
+  decision: "constraints (the hard limits any answer must respect); list the options you're weighing in problem or context",
+  review: `the actual code, design or plan under review: a pack (excerpts or diff), or context of at least ${MIN_REVIEW_CONTEXT_CHARS} characters`
+};
 
 // src/secrets.ts
 import { readFile as readFile3 } from "node:fs/promises";
@@ -551,7 +624,8 @@ async function main() {
   const config = loadConfig();
   const known = {
     codex: () => codexDriver(config.codexBin),
-    "gemini-cli": () => geminiCliDriver(config.geminiBin, config.geminiModel)
+    "gemini-cli": () => geminiCliDriver(config.geminiBin, config.geminiModel),
+    "claude-code": () => claudeCodeDriver(config.claudeBin)
   };
   const drivers = [];
   for (const name of config.clis) {
@@ -566,7 +640,7 @@ async function main() {
   });
   await runner.refresh();
   for (const c of runner.report) {
-    const login = c.loggedIn === false ? "not logged in (sign in from the panel: Connections)" : c.loggedIn ? "logged in" : "login unknown";
+    const login = c.loggedIn === false ? c.cli === "claude-code" ? "not logged in (run: claude auth login, as this runner's user)" : "not logged in (sign in from the panel: Connections)" : c.loggedIn ? "logged in" : "login unknown";
     console.log(`${c.cli}: ${c.version}, ${login}, ${c.models.length} models${c.models.length ? `: ${c.models.map((m) => m.slug).join(", ")}` : ""}`);
   }
   if (!runner.report.length) console.warn("no supported CLI is installed yet; connecting anyway so the panel can show this runner");

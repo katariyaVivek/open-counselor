@@ -79,6 +79,41 @@ export function geminiCliAdapter(bin = "gemini", model?: string): Adapter {
   };
 }
 
+/**
+ * Claude Code in print mode, answer-only: no built-in tools, no MCP servers,
+ * no saved session. Offered only if the owner installs it (OC_CLIS); whether
+ * using a Claude subscription this way suits them is the owner's call.
+ */
+export function claudeCodeAdapter(bin = "claude", model?: string, effort?: string, id = "claude-code"): Adapter {
+  return {
+    id,
+    bin,
+    args: () => [
+      "--print",
+      "--output-format",
+      "json",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--no-session-persistence",
+      ...(model ? ["--model", model] : []),
+      ...(effort ? ["--effort", effort] : []),
+    ],
+    parse: (stdout) => {
+      const start = stdout.indexOf("{");
+      if (start < 0) return stdout.trim();
+      let json: { result?: unknown; is_error?: unknown; subtype?: unknown };
+      try {
+        json = JSON.parse(stdout.slice(start)) as typeof json;
+      } catch {
+        return stdout.trim();
+      }
+      if (json.is_error === true) throw new Error(`claude-code: ${typeof json.result === "string" ? json.result : String(json.subtype ?? "error")}`);
+      return typeof json.result === "string" ? json.result.trim() : "";
+    },
+  };
+}
+
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 
 export interface ExecResult {

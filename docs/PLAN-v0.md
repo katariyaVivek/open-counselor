@@ -70,11 +70,14 @@ Rules for runners:
   prompt injection, so this matters.
 - **Personal use only.** Subscription counselors serve the owner's own agents
   and never join councils for other people's agents (the future Party layer).
-- **Check terms per provider before enabling.** Rules for automated/headless
-  use of consumer plans have changed several times in 2026 (notably for Claude:
+- **Provider terms are the owner's call.** Rules for automated/headless use of
+  consumer plans have changed several times in 2026 (notably for Claude:
   consumer-plan logins are for Claude's own products, and programmatic use may
-  draw from a separate usage pool). The Claude adapter stays off until checked
-  against the terms current at build time.
+  draw from a separate usage pool). The hub doesn't decide this for the owner:
+  it offers each subscription CLI (Codex by default, Claude Code only if the
+  owner installs it with `OC_CLIS`) and says, wherever one is added, that
+  whether to use it is between the owner and that provider. API keys remain
+  the alternative.
 
 Where the runner lives:
 
@@ -94,7 +97,7 @@ up to a timeout, then the session continues without it and records that.
 | `gemini-api` | Hub | Free tier with an AI Studio key (verify current quota) | M1 |
 | `codex-cli` | Runner | ChatGPT subscription | M3 |
 | `gemini-cli` | Runner | Google account / Gemini subscription | M3, but retired for consumer accounts on 2026-06-18 (replaced by the closed-source Antigravity CLI); use `gemini-api` instead |
-| `claude-cli` | Runner | Claude subscription | M4, after terms check |
+| `claude-code` | Runner | Claude subscription | M4 ✅: opt-in at install (`OC_CLIS=claude-code`); the owner decides whether their plan's terms allow it |
 | Paid API keys (Anthropic, OpenAI, OpenRouter...) | Hub | Owner's credits | Later, same adapter interface |
 
 All adapters implement one interface:
@@ -180,7 +183,7 @@ against the local Workers runtime).
 | **M1** ✅ deployed | Hub skeleton: MCP `convene` / `get_session`, Session DO, D1 ledger, `workers-ai` + `gemini-api` counselors, `advise`, `critique`, `hammer` modes | A cloud agent session calls `convene` and gets a 2-counselor answer with synthesis; rows are in D1 |
 | **M2** ✅ | Control panel (read-only): session list, transcripts, costs; owner-token login (Cloudflare Access optional later) | Owner reads a full transcript from a phone |
 | **M3** ✅ | Runner with `codex-cli` and `gemini-cli`; runner tokens; offline handling | A council includes a subscription-backed model running on a free VM |
-| **M4** 🟡 | `claude-cli` adapter (after terms check), `critique` + `hammer` modes, `ask`, `close`, `search_records`. Done: the modes (M1), `ask` as `follow_up` (M3.9), `close` as `record_outcome` (M3.6), `search_records` (ranked search over cases, counsel, follow-ups and outcomes; also the panel's search box). Left: `claude-cli` | Full v0 tool set works end to end |
+| **M4** ✅ | `claude-code` adapter, `critique` + `hammer` modes, `ask`, `close`, `search_records`. Done: the modes (M1), `ask` as `follow_up` (M3.9), `close` as `record_outcome` (M3.6), `search_records` (ranked search over cases, counsel, follow-ups and outcomes; also the panel's search box), and `claude-code` (answer-only: no tools, no MCP servers, no saved sessions; installed only on request, terms left to the owner) | Full v0 tool set works end to end |
 | **M3.5** ✅ | Panel-managed councils: subscription sign-in through the server, encrypted API keys (Gemini, OpenRouter, OpenAI, Workers AI), model + reasoning effort per counselor, default council and order, server tokens with a one-command installer | The owner sets up and changes councils from a phone without a terminal |
 | **M3.6** ✅ | Case quality gate (case kinds with required evidence), outcome records (`record_outcome`, panel form, credit per counselor), sign-in phishing warning. Chosen by the council itself (session 144225bb) over repo clones and an Obsidian vault | Thin cases are sent back before any spend; outcomes show which counsel works |
 | **M3.7** ✅ | Case packs: excerpts with line numbers, diff and base commit shared with every counselor; credentials rejected before sharing; only a manifest kept; citations and "Evidence to fetch" in answers | Counselors judge the seeker's actual code |
@@ -199,7 +202,9 @@ against the local Workers runtime).
 
 ## Open risks
 
-- Provider terms for automated use of consumer subscriptions (see above).
+- Provider terms for automated use of consumer subscriptions: the owner's
+  decision per provider (see above); the hub states it and never enables a
+  subscription CLI the owner didn't install.
 - Free-tier quotas: Workers AI and Gemini free limits are modest; fine for
   personal use, and the council degrades gracefully when a counselor is
   rate-limited.

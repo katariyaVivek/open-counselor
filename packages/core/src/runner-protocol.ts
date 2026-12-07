@@ -13,7 +13,7 @@ import type { ChatMessage, CounselorReply } from "./types.js";
 export const RUNNER_PROTOCOL_VERSION = 2;
 
 /** CLIs a runner can drive. */
-export const RUNNER_CLIS = ["codex", "gemini-cli"] as const;
+export const RUNNER_CLIS = ["codex", "gemini-cli", "claude-code"] as const;
 export type RunnerCli = (typeof RUNNER_CLIS)[number];
 
 /** Model and effort names: short and safe to pass as CLI arguments. */

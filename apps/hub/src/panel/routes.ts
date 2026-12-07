@@ -18,13 +18,14 @@ import {
 } from "../ledger.js";
 import { formatTokens, html, markdown, page, timeAgo, type Raw } from "./html.js";
 import { counselorStats, listSessions, outcomeTotals, sessionExtras, statusFromEvent, totals } from "./queries.js";
-import { checkLoginToken, clearCookie, hasValidSession, issueCookie, panelConfigured } from "./session-cookie.js";
+import { checkLogin, clearCookie, crossSitePost, hasValidSession, issueCookie, LOGIN_THROTTLED, panelConfigured, revokeAllSessions, revokeSession } from "./session-cookie.js";
 import { pauseBanner } from "./agents.js";
 import { listSeekerTokens } from "../limits.js";
 import { listConnectedApps } from "../oauth.js";
 import { flash as flashMessage } from "./forms.js";
 import { handleSettings } from "./settings.js";
 import { handleOversight } from "./oversight.js";
+import { listScrubs, SCRUB_MAX, SCRUB_MIN, scrubSession, type ScrubRecord } from "../scrub.js";
 
 const PAGE_SIZE = 30;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -47,36 +48,38 @@ export async function handlePanel(request: Request, env: HubEnv): Promise<Respon
   }
   const token = env.PANEL_TOKEN;
 
-  if (request.method === "POST") {
-    // Same-origin check on top of SameSite=Strict cookies.
-    const origin = request.headers.get("origin");
-    if (origin && origin !== url.origin) return new Response("Forbidden", { status: 403 });
-  }
+  // Same-origin check on top of SameSite=Strict cookies.
+  if (crossSitePost(request, url)) return new Response("Forbidden", { status: 403 });
 
   if (path === "/panel/login") {
     if (request.method === "POST") {
       const form = await request.formData();
-      const submitted = String(form.get("token") ?? "");
-      if (submitted && (await checkLoginToken(token, submitted))) {
-        return redirect("/panel", { "set-cookie": await issueCookie(token) });
-      }
-      return loginPage("That token didn't match.", 401);
+      const check = await checkLogin(env.DB, request, token, String(form.get("token") ?? ""));
+      if (check.ok) return redirect("/panel", { "set-cookie": await issueCookie(env.DB, token, request) });
+      return check.throttled ? loginPage(LOGIN_THROTTLED, 429) : loginPage("That token didn't match.", 401);
     }
-    if (await hasValidSession(request, token)) return redirect("/panel");
+    if (await hasValidSession(request, token, env.DB)) return redirect("/panel");
     return loginPage();
   }
 
   if (path === "/panel/logout" && request.method === "POST") {
+    await revokeSession(request, token, env.DB);
     return redirect("/panel/login", { "set-cookie": clearCookie() });
   }
 
-  if (!(await hasValidSession(request, token))) return redirect("/panel/login");
+  if (!(await hasValidSession(request, token, env.DB))) return redirect("/panel/login");
+  if (path === "/panel/logout-everywhere" && request.method === "POST") {
+    await revokeAllSessions(env.DB);
+    return redirect("/panel/login", { "set-cookie": clearCookie() });
+  }
   const settings = await handleSettings(request, env, url, path);
   if (settings) return settings;
   const oversight = await handleOversight(request, env, url, path);
   if (oversight) return oversight;
   const om = /^\/panel\/s\/([^/]+)\/outcome$/.exec(path);
   if (om && UUID.test(om[1]) && request.method === "POST") return saveOutcome(env, om[1], await request.formData());
+  const sm = /^\/panel\/s\/([^/]+)\/scrub$/.exec(path);
+  if (sm && UUID.test(sm[1]) && request.method === "POST") return scrub(env, sm[1], await request.formData());
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
 
   if (path === "/panel") return sessionsPage(env, url);
@@ -287,11 +290,12 @@ async function sessionPage(env: HubEnv, sessionId: string, url: URL): Promise<Re
   if (!summary) {
     return page("Not found", html`<h1>Session not found</h1><p><a href="/panel">Back to sessions</a></p>`, { status: 404, nav: "sessions" });
   }
-  const [turns, extras, outcomes, followUps] = await Promise.all([
+  const [turns, extras, outcomes, followUps, scrubs] = await Promise.all([
     listTurns(env.DB, sessionId),
     sessionExtras(env.DB, sessionId, summary.caseId),
     listOutcomes(env.DB, sessionId),
     listFollowUps(env.DB, sessionId),
+    listScrubs(env.DB, sessionId),
   ]);
   const ok = url.searchParams.get("ok")?.slice(0, 200);
   const err = url.searchParams.get("err")?.slice(0, 300);
@@ -387,9 +391,44 @@ async function sessionPage(env: HubEnv, sessionId: string, url: URL): Promise<Re
         </ol>
         <p class="small muted">Session ${sessionId} · started ${summary.createdAt.replace("T", " ").slice(0, 19)} UTC</p>
       </div>
+
+      ${scrubSection(sessionId, scrubs, status === "running")}
     `,
     { nav: "sessions", refreshSeconds: status === "running" ? 5 : undefined },
   );
+}
+
+function scrubSection(sessionId: string, scrubs: ScrubRecord[], running: boolean): Raw {
+  return html`<h2 id="scrub">Remove a secret</h2>
+    ${scrubs.length
+      ? html`<div class="card"><p class="small" style="margin-top:0">Scrubbed from this session:</p><ul class="small">${scrubs.map(
+          (x) => html`<li>${timeAgo(x.createdAt)}: ${x.needleLen} characters, ${Object.entries(x.counts)
+            .filter(([, n]) => typeof n === "number")
+            .map(([t, n]) => `${t} ${n}`)
+            .join(", ") || "no ledger rows"} <span class="muted">· ${x.reason}</span></li>`,
+        )}</ul></div>`
+      : ""}
+    <details class="card">
+      <summary>Scrub text from this session</summary>
+      <p class="small muted">If a secret got past redaction, paste the exact text. Every copy in this session's records (case, answers, follow-ups, timeline, outcomes, hearing testimony and findings) and its live state is replaced with <code>[scrubbed]</code>, and any code it still holds is dropped. The change is recorded with your reason and the text's length and hash, never the text. Revoke the secret too: counselors and their providers have already seen it.</p>
+      ${running
+        ? html`<p class="notice small">The council is still working; scrub once this round finishes.</p>`
+        : html`<form class="stack" method="post" action="/panel/s/${sessionId}/scrub">
+            <label>Text to remove <input type="password" name="needle" autocomplete="off" required minlength="${String(SCRUB_MIN)}" maxlength="${String(SCRUB_MAX)}"></label>
+            <label>Why <input type="text" name="reason" required maxlength="500" placeholder="e.g. AWS key in the evidence, rotated"></label>
+            <button class="danger">Scrub</button>
+          </form>`}
+    </details>`;
+}
+
+async function scrub(env: HubEnv, sessionId: string, form: FormData): Promise<Response> {
+  const res = await scrubSession(env, sessionId, String(form.get("needle") ?? ""), String(form.get("reason") ?? ""));
+  const target = `/panel/s/${sessionId}`;
+  if (!res.ok) return redirect(`${target}?err=${encodeURIComponent(res.error)}#scrub`);
+  const what = res.rows ? `${res.rows} record(s)` : "no records";
+  const live = res.state.changed ? ", the live state" : "";
+  const packs = res.state.packsDropped ? `, and dropped the code it still held` : "";
+  return redirect(`${target}?ok=${encodeURIComponent(`Scrubbed ${what}${live}${packs}.`)}#scrub`);
 }
 
 async function counselorsPage(env: HubEnv): Promise<Response> {

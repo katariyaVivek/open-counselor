@@ -3,7 +3,7 @@ import type { HubEnv } from "../env.js";
 import { AGENT_NAME } from "../limits.js";
 import { agentForClient, OWNER, oauthApi, recordConnectedApp, SCOPE } from "../oauth.js";
 import { html, page } from "./html.js";
-import { checkLoginToken, hasValidSession, issueCookie, panelConfigured } from "./session-cookie.js";
+import { checkLogin, crossSitePost, hasValidSession, issueCookie, LOGIN_THROTTLED, panelConfigured } from "./session-cookie.js";
 
 /**
  * /authorize: where an app (Claude, ChatGPT, Codex, Antigravity...) sends the
@@ -23,13 +23,10 @@ const cantConnect = (message: string, status = 400) =>
 export async function handleConnect(request: Request, env: HubEnv): Promise<Response> {
   const url = new URL(request.url);
   if (!panelConfigured(env.PANEL_TOKEN)) return cantConnect("This hub's panel isn't set up yet (the PANEL_TOKEN secret is missing).", 503);
-  if (request.method === "POST") {
-    // Same-origin check on top of SameSite=Strict cookies and the consent handle.
-    const origin = request.headers.get("origin");
-    if (origin && origin !== url.origin) return new Response("Forbidden", { status: 403 });
-  }
+  // Same-origin check on top of SameSite=Strict cookies and the consent handle.
+  if (crossSitePost(request, url)) return new Response("Forbidden", { status: 403 });
   try {
-    if (url.pathname === "/authorize/login" && request.method === "POST") return await login(request, env.PANEL_TOKEN);
+    if (url.pathname === "/authorize/login" && request.method === "POST") return await login(request, env);
     if (url.pathname !== "/authorize") return new Response("Not found", { status: 404 });
     if (request.method === "GET") return await showConsent(request, env, url);
     if (request.method === "POST") return await decide(request, env, url);
@@ -47,7 +44,7 @@ async function showConsent(request: Request, env: HubEnv, url: URL): Promise<Res
   const authRequest = await oauth.parseAuthRequest(request); // throws for a bad request, before anything is stored
   const details = await oauth.describeConsent(authRequest);
 
-  if (!(await hasValidSession(request, env.PANEL_TOKEN!))) {
+  if (!(await hasValidSession(request, env.PANEL_TOKEN!, env.DB))) {
     // Arriving from the app's site, the browser holds back the panel's SameSite=Strict cookie.
     // One hop from this site brings it back, so a signed-in owner isn't asked for the token again.
     if (request.headers.get("sec-fetch-site") === "cross-site") return bounce(url);
@@ -62,7 +59,7 @@ async function showConsent(request: Request, env: HubEnv, url: URL): Promise<Res
 }
 
 async function decide(request: Request, env: HubEnv, url: URL): Promise<Response> {
-  if (!(await hasValidSession(request, env.PANEL_TOKEN!))) return cantConnect("Your sign-in expired. Start connecting again from the app.", 401);
+  if (!(await hasValidSession(request, env.PANEL_TOKEN!, env.DB))) return cantConnect("Your sign-in expired. Start connecting again from the app.", 401);
   const form = await request.formData();
   const handle = String(form.get("handle") ?? "");
   const oauth = oauthApi(env, url.origin);
@@ -89,18 +86,22 @@ async function decide(request: Request, env: HubEnv, url: URL): Promise<Response
   return new Response(null, { status: 302, headers: approved.headers });
 }
 
-async function login(request: Request, panelToken: string): Promise<Response> {
+async function login(request: Request, env: HubEnv): Promise<Response> {
+  const panelToken = env.PANEL_TOKEN!;
   const form = await request.formData();
   const next = String(form.get("next") ?? "");
   // Only ever back to this page, with its OAuth query.
   if (!next.startsWith("/authorize?") || next.includes("//")) return cantConnect("That sign-in link isn't valid.");
-  if (!(await checkLoginToken(panelToken, String(form.get("token") ?? "")))) {
-    return page("Sign in", html`<div class="login"><h1>Sign in to your hub</h1><p class="notice">That token didn't match.</p>${loginForm(next)}</div>`, {
-      status: 401,
+  const check = await checkLogin(env.DB, request, panelToken, String(form.get("token") ?? ""));
+  if (!check.ok) {
+    const message = check.throttled ? LOGIN_THROTTLED : "That token didn't match.";
+    return page("Sign in", html`<div class="login"><h1>Sign in to your hub</h1><p class="notice">${message}</p>${loginForm(next)}</div>`, {
+      status: check.throttled ? 429 : 401,
       nav: null,
     });
   }
-  return new Response(null, { status: 303, headers: { location: next, "set-cookie": await issueCookie(panelToken), "cache-control": "no-store" } });
+  const cookie = await issueCookie(env.DB, panelToken, request);
+  return new Response(null, { status: 303, headers: { location: next, "set-cookie": cookie, "cache-control": "no-store" } });
 }
 
 /** A same-site hop back to this URL, without script (the panel's CSP allows none). */

@@ -209,10 +209,11 @@ export function createServer(): McpServer {
         ...(pack ? checkPack(pack).map((message) => ({ field: "pack", message })) : []),
       ];
       if (issues.length) return sentBack("Case", issues, { kind: input.kind, redactions: findings.length });
-      const allowed = await checkAccess(env.DB, seekerName(), "council");
-      if (!allowed.ok) return fail(allowed.error);
       const choice = await chooseCouncil(env, input.counselors);
       if (!choice.ok) return fail(choice.error);
+      // Checks the agent's access and claims the round in one step, last, so nothing after it can fail for free.
+      const allowed = await checkAccess(env.DB, seekerName(), "council", { claim: true });
+      if (!allowed.ok) return fail(allowed.error);
 
       const caseId = crypto.randomUUID();
       const sessionId = crypto.randomUUID();
@@ -364,7 +365,7 @@ export function createServer(): McpServer {
         ...(pack ? checkPack(pack).map((message) => ({ field: "pack", message })) : []),
       ];
       if (issues.length) return sentBack("Follow-up", issues, { redactions: findings.length });
-      const allowed = await checkAccess(env.DB, seekerName(), "council");
+      const allowed = await checkAccess(env.DB, seekerName(), "council", { claim: true });
       if (!allowed.ok) return fail(allowed.error);
 
       const started = await session.followUp({

@@ -27,6 +27,7 @@ import type { LoginRecord, OnlineRunner } from "../runners.js";
 import { agentsSections, handleAgents } from "./agents.js";
 import { back, flash, str } from "./forms.js";
 import { html, page, timeAgo, type Raw } from "./html.js";
+import { listSignIns } from "./session-cookie.js";
 
 /**
  * Settings pages: pick counselors (model + effort + order + default council),
@@ -124,6 +125,10 @@ async function modelsFor(env: HubEnv, source: Source, runners: OnlineRunner[]): 
 }
 
 /** A model typed in by hand for a custom provider. */
+/** Shown wherever a subscription CLI is added: the hub offers it; whether to use it is the owner's decision. */
+export const SUBSCRIPTION_NOTICE =
+  "This counselor runs on your personal subscription through its official CLI. Whether that use fits the provider's terms is between you and the provider: check them before relying on it.";
+
 const manualModel = (slug: string): CliModel => ({ slug, name: slug, efforts: CUSTOM_EFFORTS });
 
 // ---------- Council ----------
@@ -294,6 +299,7 @@ async function addPage(env: HubEnv, url: URL): Promise<Response> {
       : "";
     body = html`
       <p class="muted"><b>${selected.title}</b> · ${selected.subtitle}. Add the same model more than once with different efforts if you like; each becomes its own counselor.</p>
+      ${selected.kind === "runner" ? html`<p class="notice small">${SUBSCRIPTION_NOTICE}</p>` : ""}
       ${error ? html`<p class="notice">Couldn't list models: ${error}</p>` : ""}
       ${manualForm}
       ${models.length > 12
@@ -353,12 +359,13 @@ async function addCounselor(env: HubEnv, form: FormData): Promise<Response> {
 // ---------- Connections ----------
 
 async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Response> {
-  const [runners, keys, tokens, events, agents] = await Promise.all([
+  const [runners, keys, tokens, events, agents, signIns] = await Promise.all([
     onlineRunners(env),
     listApiKeys(env.DB),
     listRunnerTokens(env.DB),
     listConfigEvents(env.DB, 15),
     agentsSections(env, url.origin),
+    listSignIns(env.DB),
   ]);
   const secretOk = keysSecretReady(env.KEYS_SECRET);
 
@@ -372,7 +379,9 @@ async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Resp
             <input type="hidden" name="runner" value="${r.runner}"><input type="hidden" name="cli" value="${c.cli}">
             <button class="small ${c.loggedIn === false ? "" : "ghost"}">${c.loggedIn === false ? "Sign in with ChatGPT" : "Sign in again"}</button>
           </form>`
-        : ""}
+        : c.cli === "claude-code" && c.loggedIn === false
+          ? html`<span class="small muted">Sign in on the server: <code>sudo -iu counselor claude auth login</code></span>`
+          : ""}
     </div>`;
 
   return page(
@@ -383,7 +392,8 @@ async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Resp
       ${extra ?? ""}
       ${agents}
       <h2>Subscriptions (servers)</h2>
-      <p class="muted small">A server runs your subscription CLIs (ChatGPT via Codex) and connects out to this hub. Sign in from here; logins stay on the server.</p>
+      <p class="muted small">A server runs your subscription CLIs (ChatGPT via Codex, and Claude Code if you install it) and connects out to this hub. Logins stay on the server.</p>
+      <p class="notice small"><b>Your call:</b> using a personal subscription (ChatGPT, Claude) to power counselors for your agents is between you and that provider. Check their terms before adding one; the hub only offers it. API keys below are the alternative.</p>
       ${runners.length
         ? runners.map(
             (r) => html`<div class="card">
@@ -394,7 +404,7 @@ async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Resp
         : html`<div class="card muted">No server is online. Add one below, or check that yours is running.</div>`}
       <details class="card">
         <summary>Add a server</summary>
-        <p class="small muted">Any Ubuntu/Debian machine that stays on, such as a free Oracle Cloud VM. You get one command to paste on it; it installs everything and connects here.</p>
+        <p class="small muted">Any Ubuntu/Debian machine that stays on, such as a free Oracle Cloud VM. You get one command to paste on it; it installs Node.js, the runner and Codex, and connects here. To also install Claude Code, or to skip Codex, add <code>OC_CLIS=codex,claude-code</code> (or <code>OC_CLIS=claude-code</code>) after <code>sudo</code>.</p>
         <form class="controls" method="post" action="/panel/connections/servers">
           <input type="text" name="name" placeholder="Name, e.g. oracle-vm" maxlength="40" pattern="[A-Za-z0-9._-]{1,40}" required>
           <button class="small">Create setup command</button>
@@ -410,7 +420,7 @@ async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Resp
             )}`
           : ""}
         <h4>Update a server</h4>
-        <p class="small muted">Gets the latest runner and Codex; keeps its token and logins.</p>
+        <p class="small muted">Gets the hub's current runner and the CLI versions it pins; keeps its token and logins.</p>
         <pre class="copy">curl -fsSL ${url.origin}/install.sh | sudo bash</pre>
       </details>
 
@@ -450,6 +460,13 @@ async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Resp
         </form>
         <p class="small muted">The base URL is the part before <code>/chat/completions</code>, and must be https. Examples: <code>https://api.groq.com/openai/v1</code>, <code>https://api.deepseek.com/v1</code>, <code>https://api.mistral.ai/v1</code>, <code>https://api.together.xyz/v1</code>, <code>https://api.x.ai/v1</code>. Check the provider's docs; these change. Keys are stored encrypted like the others.</p>
       </details>
+
+      <h2>Panel sign-ins</h2>
+      <div class="card">
+        <p class="small muted">Browsers signed in to this panel with your token (each lasts 30 days). Signing out everywhere ends all of them, this one included. If you think the token itself leaked, rotate <code>PANEL_TOKEN</code> too.</p>
+        <ul class="small">${signIns.map((s) => html`<li>signed in ${timeAgo(s.createdAt)} <span class="muted">· ${s.userAgent ? s.userAgent.slice(0, 80) : "unknown browser"}</span></li>`)}</ul>
+        <form method="post" action="/panel/logout-everywhere"><button class="small danger">Sign out everywhere</button></form>
+      </div>
 
       ${events.length
         ? html`<h2>Recent changes</h2><div class="card"><ol class="timeline">${events.map(

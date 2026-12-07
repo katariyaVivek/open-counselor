@@ -17,7 +17,7 @@
  *
  * No dependencies beyond the repo's own wrangler. Works on macOS, Linux and Windows.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -250,9 +250,27 @@ async function missingSecrets() {
   return REQUIRED_SECRETS.filter((name) => !have.includes(name));
 }
 
+/**
+ * The commit being deployed, "-dirty" when the checkout has uncommitted
+ * changes, or null outside git. Recorded on the Worker version (tag, message)
+ * and served at /health, so a deployment can be traced to its source.
+ */
+export function sourceCommit(cwd = ROOT) {
+  const git = (...a) => spawnSync("git", a, { cwd, encoding: "utf8" });
+  const head = git("rev-parse", "HEAD");
+  if (head.status !== 0) return null;
+  const sha = head.stdout.trim();
+  if (!/^[0-9a-f]{40}$/.test(sha)) return null;
+  const dirty = git("status", "--porcelain", "--untracked-files=no").stdout.trim() !== "";
+  return `${sha}${dirty ? "-dirty" : ""}`;
+}
+
 /** Deploys with any new secrets in the same upload; returns the URL and the secrets it set. */
 async function deploy(secrets) {
   const args = ["deploy", "--config", localConfigPath(), "--env="];
+  const commit = sourceCommit();
+  if (commit) args.push("--tag", commit.slice(0, 12) + (commit.endsWith("-dirty") ? "-dirty" : ""), "--message", `open-counselor ${commit}`, "--var", `GIT_COMMIT:${commit}`);
+  else say("  (not a git checkout: this deploy won't record its source commit)");
   let dir;
   if (Object.keys(secrets).length) {
     dir = mkdtempSync(join(tmpdir(), "oc-setup-"));

@@ -33,9 +33,18 @@ const PATTERNS: Array<[string, RegExp]> = [
 
 /** Values that stand for a secret rather than being one: placeholders, env lookups, references, calls. */
 export const PLACEHOLDER =
-  /^(?:<[^>]*>|\$\{[^}]*\}|\$[A-Za-z_]\w*|\{\{.*\}\}|%\(?\w*\)?s?|\*+|x{3,}|\.{3}|…|change[_-]?me|password|passwd|pass|secret|token|your[_-]?\w*|example\w*|dummy\w*|placeholder|redacted|\[REDACTED[^\]]*\]?)$/i;
+  /^(?:<[^>]*>|\$\{[^}]*\}|\$[A-Za-z_]\w*|\{\{.*\}\}|%(?:\(\w+\))?[sd]|\*+|x{3,}|\.{3}|…|change[_-]?me|password|passwd|pass|secret|token|your[_-]?\w*|example\w*|dummy\w*|placeholder|redacted|\[REDACTED[^\]]*\]?)$/i;
 export const REFERENCE =
   /^(?:process\.env|os\.environ|import\.meta\.env|env\.|getenv|secrets\.|\$|<|\{\{|\[REDACTED)|^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+[)\]]*$|^[A-Za-z_$][\w$.]*\(/;
+
+/**
+ * Values that are code, not secrets: a TypeScript type annotation
+ * (`token: string): Promise<...>`) or a printf-style format spec
+ * (`OC_RUNNER_TOKEN=%s\n...`). Matching these as secrets blocked packs of
+ * ordinary source.
+ */
+export const NOT_A_VALUE =
+  /^(?:(?:string|number|boolean|unknown|any|null|undefined|never|object|bigint|symbol|void)\b|[[\]<>|&?(){}:;,=])+$|^%[-+ #0-9.*]*[sdifuxXoqv](?=\\|$)/;
 
 export interface RedactionResult {
   text: string;
@@ -52,7 +61,7 @@ export function redact(input: string): RedactionResult {
       const groups = args.slice(1, -2) as Array<string | undefined>;
       if (name === "assigned-secret" || name === "url-password") {
         const value = groups[1] ?? "";
-        if (PLACEHOLDER.test(value) || (name === "assigned-secret" && REFERENCE.test(value))) return match;
+        if (PLACEHOLDER.test(value) || (name === "assigned-secret" && (REFERENCE.test(value) || NOT_A_VALUE.test(value)))) return match;
       }
       findings.push(name);
       if (name === "url-password") return `${groups[0]}[REDACTED:url-password]@`;

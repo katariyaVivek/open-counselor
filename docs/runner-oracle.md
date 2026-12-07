@@ -58,10 +58,17 @@ session. It looks like:
 curl -fsSL https://<your-hub>/install.sh | sudo OC_RUNNER_TOKEN=ocr_... bash
 ```
 
-It adds swap on small machines, installs Node.js 22, Codex and its sandbox,
-creates a `counselor` user, installs the runner as a service that starts on
-boot, and connects it to your hub. It ends with
+It adds swap on small machines, installs a pinned Node.js 22 release (checked
+against its published SHA-256), a pinned Codex and its sandbox, creates a
+`counselor` user, downloads the runner (checked against the hash the hub put
+in the script), installs it as a service that starts on boot, and connects it
+to your hub. It ends with
 `connected as "oracle-vm", offering: codex (not logged in)`.
+
+**Claude Code too?** Add `OC_CLIS=codex,claude-code` after `sudo` (or
+`OC_CLIS=claude-code` for Claude only), then sign in on the server with
+`sudo -iu counselor claude auth login`. Whether using your Claude or ChatGPT
+plan this way fits the provider's terms is your decision; check them first.
 
 ## 4. Sign in and pick models (in the panel)
 
@@ -77,7 +84,8 @@ boot, and connects it to your hub. It ends with
 
 ## Updating
 
-Paste this on the server any time (it keeps the token and the ChatGPT login):
+Paste this on the server any time (it keeps the token, the logins and your
+choice of CLIs; versions move only when the hub pins new ones):
 
 ```sh
 curl -fsSL https://<your-hub>/install.sh | sudo bash

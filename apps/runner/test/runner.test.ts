@@ -3,14 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { messagesToPrompt } from "@open-counselor/core";
 import { describe, expect, it } from "vitest";
-import { childEnv, codexAdapter, detectVersion, geminiCliAdapter, runAdapter } from "../src/adapters.js";
+import { childEnv, claudeCodeAdapter, codexAdapter, detectVersion, geminiCliAdapter, runAdapter } from "../src/adapters.js";
 import { loadConfig, runnerSocketUrl } from "../src/config.js";
-import { codexDriver, parseDeviceLogin, readCodexModels } from "../src/clis.js";
+import { CLAUDE_CODE_MODELS, claudeCodeDriver, codexDriver, parseDeviceLogin, readCodexModels } from "../src/clis.js";
 import { Runner } from "../src/runner.js";
 import { loadSecrets, scrub } from "../src/secrets.js";
 
 const FAKE_CODEX = join(import.meta.dirname, "fixtures/fake-codex.mjs");
 const FAKE_GEMINI = join(import.meta.dirname, "fixtures/fake-gemini.mjs");
+const FAKE_CLAUDE = join(import.meta.dirname, "fixtures/fake-claude.mjs");
 
 describe("CLI adapters", () => {
   it("passes the model and reasoning effort to codex", async () => {
@@ -34,6 +35,21 @@ describe("CLI adapters", () => {
 
   it("surfaces gemini JSON errors", async () => {
     await expect(runAdapter(geminiCliAdapter(FAKE_GEMINI), "QUOTA", 10_000)).rejects.toThrow("quota exceeded");
+  });
+
+  it("runs claude-code answer-only (no tools, no MCP, no saved session) with the model and effort", async () => {
+    const text = await runAdapter(claudeCodeAdapter(FAKE_CLAUDE, "opus", "high"), "case text", 10_000);
+    expect(text).toBe('claude answer (tools="", mcp=none, persist=no, model=opus, effort=high, got 9 chars)');
+    await expect(runAdapter(claudeCodeAdapter(FAKE_CLAUDE), "LIMIT", 10_000)).rejects.toThrow(/usage limit reached/);
+    expect(() => claudeCodeAdapter(FAKE_CLAUDE).parse('{"is_error":true,"result":"usage limit reached"}', null)).toThrow("claude-code: usage limit reached");
+  });
+
+  it("reports claude-code's login state and model aliases, only when installed", async () => {
+    expect(await claudeCodeDriver(FAKE_CLAUDE).inspect()).toEqual({ cli: "claude-code", version: "2.1.0 (Claude Code, fake)", loggedIn: true, models: CLAUDE_CODE_MODELS });
+    process.env.FAKE_CLAUDE_LOGGED_OUT = "1";
+    expect((await claudeCodeDriver(FAKE_CLAUDE).inspect())?.loggedIn).toBe(false);
+    delete process.env.FAKE_CLAUDE_LOGGED_OUT;
+    expect(await claudeCodeDriver("/nonexistent/claude").inspect()).toBeNull();
   });
 
   it("reports non-zero exits with the end of stderr", async () => {
@@ -91,7 +107,7 @@ describe("config", () => {
   it("validates required settings and builds the socket url", () => {
     expect(() => loadConfig({})).toThrow(/OC_HUB_URL/);
     const c = loadConfig({ OC_HUB_URL: "https://hub.example.workers.dev/", OC_RUNNER_TOKEN: "0123456789abcdef0123" });
-    expect(c.clis).toEqual(["codex", "gemini-cli"]);
+    expect(c.clis).toEqual(["codex", "gemini-cli", "claude-code"]); // offered only if installed
     expect(c.maxConcurrency).toBe(3);
     expect(runnerSocketUrl(c.hubUrl)).toBe("wss://hub.example.workers.dev/runner");
   });

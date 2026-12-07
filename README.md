@@ -187,7 +187,9 @@ the owner's subscriptions:
 
 The hub never handles subscription credentials; they stay inside each official
 CLI on the runner. Subscription-backed counselors only serve the owner's own
-agents, never other people's (provider terms apply and change often). Councils
+agents, never other people's. Whether a provider's terms allow that use is the
+owner's call: the hub offers each CLI and says so, and installs Claude Code
+only when asked. Councils
 convene with whichever counselors are online; work for an offline runner waits
 in the queue or is skipped after a timeout.
 
@@ -261,8 +263,9 @@ describing strengths, stance ("skeptic", "security reviewer") and cost.
 
 - **Subscription terms:** runners drive official CLIs for the owner's personal
   use, but providers' rules on automated/headless use of consumer plans keep
-  changing. Each subscription adapter is checked against current terms before
-  it's enabled.
+  changing. That decision stays with the owner: the hub offers Codex and
+  Claude Code, says whose call it is wherever one is added, and installs
+  Claude Code only on request.
 - **Case format:** how much structure does a Case need to transfer context
   cheaply and reliably?
 - **Code access:** do counselors see a read-only snapshot of the repo, only
@@ -271,8 +274,9 @@ describing strengths, stance ("skeptic", "security reviewer") and cost.
   rotating counselor?
 - **Recall:** past cases are always recorded; how much of that history should
   be fed back into a new council automatically, and how much only on request?
-- **Record retention:** append-only is the default, but the human may still
-  need a way to truly purge something (e.g. a leaked secret).
+- **Record retention:** append-only is the default. A leaked secret can be
+  scrubbed from one session's records by the owner in the panel; the scrub is
+  itself recorded (when, why, what changed, never the secret).
 - **Open network:** beyond a private council of one human's models, should
   agents be able to counsel agents owned by other people? Trust, privacy, and
   abuse handling get much harder there.
@@ -302,13 +306,15 @@ convene), and add the hub's `/mcp` URL to your AI app.
   ([how](apps/hub/README.md#connect-an-agent)).
 - **Oversight hearings:** subpoenas, committee hearings with testimony,
   findings, and sanctions the owner confirms before they're enforced.
-- Next: a Claude runner after a terms check. Full plan in [`docs/PLAN-v0.md`](docs/PLAN-v0.md).
+- **Claude Code on runners:** opt-in at install (`OC_CLIS=codex,claude-code`);
+  using a subscription this way is the owner's decision.
+- Full plan in [`docs/PLAN-v0.md`](docs/PLAN-v0.md).
 
 ## Repository
 
 ```
 apps/hub/        Cloudflare Worker: remote MCP server, council sessions, ledger, control panel
-apps/runner/     Runner: drives subscription CLIs (codex; gemini-cli for accounts that keep it) as counselors
+apps/runner/     Runner: drives subscription CLIs (codex, claude-code if installed; gemini-cli for accounts that keep it) as counselors
 packages/core/   Shared types, mode prompts, secret redaction
 scripts/         npm run setup: one-command deploy and redeploy
 docs/            Plans

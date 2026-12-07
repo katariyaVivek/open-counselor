@@ -87,14 +87,18 @@ export function oauthProvider(origin: string, env: HubEnv, api: Handler, app: Ha
 }
 
 async function registrationGate(env: HubEnv, meta: Record<string, unknown>) {
-  const today = await env.DB.prepare("SELECT COUNT(*) AS n FROM config_events WHERE event = 'oauth_app_registered' AND created_at >= ?")
-    .bind(dayStart())
-    .first<number>("n");
-  if ((today ?? 0) >= MAX_REGISTRATIONS_PER_DAY) {
+  // Count and record in one statement, so parallel registrations can't all pass the check before any is recorded.
+  const name = typeof meta.client_name === "string" ? meta.client_name.slice(0, 80) : "unnamed app";
+  const res = await env.DB.prepare(
+    "INSERT INTO config_events (id, created_at, event, subject, detail) " +
+      "SELECT ?1, ?2, 'oauth_app_registered', ?3, NULL " +
+      "WHERE (SELECT COUNT(*) FROM config_events WHERE event = 'oauth_app_registered' AND created_at >= ?4) < ?5",
+  )
+    .bind(crypto.randomUUID(), new Date().toISOString(), name, dayStart(), MAX_REGISTRATIONS_PER_DAY)
+    .run();
+  if (!res.meta.changes) {
     return { code: "access_denied", description: "This hub has had too many app registrations today. Try again tomorrow.", status: 429 };
   }
-  const name = typeof meta.client_name === "string" ? meta.client_name.slice(0, 80) : "unnamed app";
-  await recordConfigEvent(env.DB, "oauth_app_registered", name);
   return undefined;
 }
 

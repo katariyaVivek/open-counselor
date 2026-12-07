@@ -13,7 +13,9 @@ import {
   recordReport,
   RESTRICTED_ROUNDS,
 } from "../src/oversight.js";
-import { recordCase, recordSession } from "../src/ledger.js";
+import { recordCase, recordSession, recordTurn } from "../src/ledger.js";
+import { hearingReport } from "../src/hearing-tools.js";
+import { tallyVotes } from "@open-counselor/core";
 import { BASE, flashOf, hub, panel } from "./helpers.js";
 
 const db = (env as unknown as { DB: D1Database }).DB;
@@ -191,6 +193,25 @@ describe("oversight records", () => {
     return id;
   }
 
+  it("shows the witness every seat, including a member that failed, and counts it in the vote", async () => {
+    const id = await hearingFor("seat-check", "warning");
+    await recordTurn(db, { sessionId: id, round: 2, counselorId: "mock-a", kind: "opinion", content: "findings", model: "mock/mock-a", usage: null });
+    await recordTurn(db, { sessionId: id, round: 2, counselorId: "mock-c", kind: "error", content: "runner timed out", model: null, usage: null });
+    const live = { phase: "done", round: 2, council: ["mock-a", "mock-b", "mock-c"], convened: ["mock-a", "mock-b", "mock-c"], answered: ["mock-a", "mock-b", "mock-c"] };
+    const r = await hearingReport(id, live as unknown as Parameters<typeof hearingReport>[1]);
+    const seats = (r.structuredContent as { seats: Array<{ counselor: string; status: string; error: string | null }> }).seats;
+    expect(seats).toEqual([
+      { counselor: "mock-a", status: "answered", error: null },
+      { counselor: "mock-b", status: "waiting", error: null },
+      { counselor: "mock-c", status: "failed", error: "runner timed out" },
+    ]);
+    expect(textOf(r as Result)).toContain("mock-c failed (runner timed out)");
+    expect(textOf(r as Result)).toContain("strict majority of all 2 seated member(s)");
+    // A failed seat is still a seat: one valid vote out of three seated is not a majority.
+    expect(tallyVotes(["mock-a", "mock-b", "mock-c"], { "mock-a": "suspend" }).inconclusive).toBe(true);
+    expect(tallyVotes(["mock-a", "mock-b", "mock-c"], { "mock-a": "suspend", "mock-b": "warning" }).proposed).toBe("warning");
+  });
+
   it("files a report once, however often it's replayed", async () => {
     const id = await hearingFor("replayed", "warning");
     expect(await listFindings(db, { hearingId: id })).toHaveLength(1);
@@ -216,13 +237,9 @@ describe("oversight records", () => {
     const w = "restricted";
     const [s] = await listSanctions(db, { hearingId: await hearingFor(w, "restrict") });
     await decideSanction(db, s.id, "confirmed");
-    // The hearing's own case counts as one round today; add the rest up to the cap.
-    for (let i = 1; i < RESTRICTED_ROUNDS; i++) {
-      const caseId = crypto.randomUUID();
-      await recordCase(db, { id: caseId, seeker: w, mode: "advise", brief: { title: "c", problem: "p", question: "q" }, redactions: [], manifest: null });
-      await recordSession(db, { id: crypto.randomUUID(), caseId, council: ["mock-a"] });
-    }
-    const access = await checkAccess(db, w, "council");
+    // A hearing never counts against council rounds; claim rounds up to the cap.
+    for (let i = 0; i < RESTRICTED_ROUNDS; i++) expect((await checkAccess(db, w, "council", { claim: true })).ok).toBe(true);
+    const access = await checkAccess(db, w, "council", { claim: true });
     expect(access.ok).toBe(false);
     expect(!access.ok && access.error).toContain(`you may start ${RESTRICTED_ROUNDS} council rounds a day`);
     expect((await checkAccess(db, w, "testimony")).ok).toBe(true);

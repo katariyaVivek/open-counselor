@@ -191,7 +191,9 @@ npx wrangler deploy --config wrangler.local.jsonc --env=""
 </details>
 
 The hub is then at `https://open-counselor-hub.<your-subdomain>.workers.dev`.
-Check `GET /health`, open `/panel` and follow **Get started**.
+Check `GET /health` (it reports the deployed commit, which `npm run setup` also
+records as the Worker version's tag and message, and the SHA-256 of the runner
+it serves), open `/panel` and follow **Get started**.
 
 Counselor models are configured in `wrangler.jsonc` (`WORKERS_AI_MODELS`,
 `GEMINI_MODEL`). Model catalogs change; adjust the ids there if one is retired,
@@ -295,6 +297,18 @@ reported nor failed), `convene`, `follow_up` and petitions are refused. The
 strongest confirmed sanction applies; lifting one leaves any others in force.
 Deadlines only mark a subpoena overdue in the panel. Nothing is automatic
 beyond the refusals above: no contempt, no automatic suspension or lifting.
+A hearing never counts against the witness's daily council rounds.
+
+The witness sees every seat each round (`structuredContent.seats`: answered,
+failed with its error, or waiting), so a member that failed is never silently
+missing, and the report states the vote's denominator.
+
+**Independence.** The committee is the default council, and its members may
+come from the same provider as the witness. For a hearing whose outcome
+matters, the owner should seat counselors from other providers first (Council
+page), and read the testimony and evidence themselves before confirming a
+sanction or closing a finding: findings are model judgments on what the witness
+supplied.
 
 ## Records
 
@@ -345,6 +359,13 @@ JavaScript.
   statement, every question with the witness's disposition and answer, the
   chair's summaries, members' answers, the report, votes and findings.
 - **Sessions:** every council with its synthesis, opinions, case and timeline.
+  **Remove a secret** scrubs text that got past redaction from one session:
+  every copy in its case, answers, follow-ups, timeline, outcomes, hearing
+  questions, testimony and findings, and its live state, is replaced with
+  `[scrubbed]` and any code still held is dropped. The ledger stays
+  append-only otherwise (its update triggers stand down only inside the scrub's
+  own transaction; deletes never), and the scrub is recorded in `scrubs`: when,
+  why, how many rows, and the text's length and SHA-256, never the text.
   Until the first session, a **Get started** checklist walks a new owner
   through adding counselors, connecting an agent and convening.
 - **Usage stats:** answers, errors and tokens per counselor.
@@ -365,7 +386,13 @@ Secrets (`npm run setup` creates the first two; set others with
 | `KEYS_SECRET` | Encrypts saved API keys (32+ characters). Losing it means re-entering keys |
 | `RUNNER_TOKENS` | Optional JSON `{"<token>": "<server name>"}`; servers added in the panel don't need it |
 
-Log in by pasting the panel token; the hub sets a signed, HttpOnly,
-`SameSite=Strict` cookie for 30 days. Forms only accept same-origin posts, and
+Log in by pasting the panel token; the hub records the sign-in
+(`panel_sessions`) and sets a signed, HttpOnly, `SameSite=Strict` cookie naming
+it, for 30 days. **Log out** ends that sign-in for good, even if the cookie was
+copied; **Connections → Panel sign-ins → Sign out everywhere** ends them all.
+Wrong tokens are throttled on both login forms (the panel's and `/authorize`):
+after 10 failures in 15 minutes from one address, or 100 across the hub, every
+attempt is refused until the window passes. Forms only accept same-origin posts
+(by `Origin`, or `Sec-Fetch-Site` when a browser sends no `Origin`), and
 a strict Content-Security-Policy blocks scripts entirely. Model output is
 escaped and only a small markdown subset is rendered.

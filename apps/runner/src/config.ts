@@ -9,6 +9,7 @@ export interface RunnerConfig {
   codexBin: string;
   geminiBin: string;
   geminiModel?: string;
+  claudeBin: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
@@ -19,11 +20,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   return {
     hubUrl,
     token,
-    clis: (env.OC_CLIS ?? env.OC_COUNSELORS ?? "codex,gemini-cli").split(",").map((s) => s.trim()).filter(Boolean),
+    clis: (env.OC_CLIS ?? env.OC_COUNSELORS ?? "codex,gemini-cli,claude-code").split(",").map((s) => s.trim()).filter((s) => s && s !== "none"),
     maxConcurrency: Math.max(1, Number(env.OC_MAX_CONCURRENCY ?? 3) || 3),
     codexBin: env.OC_CODEX_BIN ?? "codex",
     geminiBin: env.OC_GEMINI_BIN ?? "gemini",
     geminiModel: env.OC_GEMINI_MODEL || undefined,
+    claudeBin: env.OC_CLAUDE_BIN ?? "claude",
   };
 }
 

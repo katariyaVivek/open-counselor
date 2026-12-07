@@ -1,4 +1,4 @@
-import { codexDriver, geminiCliDriver, type CliDriver } from "./clis.js";
+import { claudeCodeDriver, codexDriver, geminiCliDriver, type CliDriver } from "./clis.js";
 import { loadConfig, runnerSocketUrl } from "./config.js";
 import { Runner } from "./runner.js";
 
@@ -7,6 +7,7 @@ async function main() {
   const known: Record<string, () => CliDriver> = {
     codex: () => codexDriver(config.codexBin),
     "gemini-cli": () => geminiCliDriver(config.geminiBin, config.geminiModel),
+    "claude-code": () => claudeCodeDriver(config.claudeBin),
   };
   const drivers: CliDriver[] = [];
   for (const name of config.clis) {
@@ -22,7 +23,7 @@ async function main() {
   });
   await runner.refresh();
   for (const c of runner.report) {
-    const login = c.loggedIn === false ? "not logged in (sign in from the panel: Connections)" : c.loggedIn ? "logged in" : "login unknown";
+    const login = c.loggedIn === false ? c.cli === "claude-code" ? "not logged in (run: claude auth login, as this runner's user)" : "not logged in (sign in from the panel: Connections)" : c.loggedIn ? "logged in" : "login unknown";
     console.log(`${c.cli}: ${c.version}, ${login}, ${c.models.length} models${c.models.length ? `: ${c.models.map((m) => m.slug).join(", ")}` : ""}`);
   }
   if (!runner.report.length) console.warn("no supported CLI is installed yet; connecting anyway so the panel can show this runner");

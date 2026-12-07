@@ -53,8 +53,20 @@ describe("redact", () => {
       "postgresql://user:<password>@host/db",
       "api_key=${API_KEY}",
       "password: [REDACTED:assigned-secret]",
+      // Type annotations and format strings are code, not values.
+      "async function resolveToken(env: HubEnv, token: string): Promise<AgentProps | null> {",
+      "function f(apiKey: string|undefined): void {}",
+      "printf 'OC_HUB_URL=%s\\nOC_RUNNER_TOKEN=%s\\nOC_MAX_CONCURRENCY=3\\n' \"$HUB\" \"$OC_RUNNER_TOKEN\"",
     ].join("\n");
     expect(redact(input)).toEqual({ text: input, findings: [] });
+  });
+});
+
+describe("assigned secrets that look like code", () => {
+  it("still redacts real values next to the exemptions", () => {
+    expect(redact("token: stringly-typed-secret-123").findings).toEqual(["assigned-secret"]);
+    expect(redact("password=%sQ9xLmP2vR7tK").findings).toEqual(["assigned-secret"]);
+    expect(redact("TOKEN=string1234567890abcdef").findings).toEqual(["assigned-secret"]);
   });
 });
 

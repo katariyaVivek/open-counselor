@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CliInfo, CliModel, LoginState, RunnerCli } from "@open-counselor/core";
-import { childEnv, codexAdapter, detectVersion, exec, geminiCliAdapter, type Adapter } from "./adapters.js";
+import { childEnv, claudeCodeAdapter, codexAdapter, detectVersion, exec, geminiCliAdapter, type Adapter } from "./adapters.js";
 
 export interface LoginUpdate {
   state: LoginState;
@@ -165,6 +165,42 @@ export function geminiCliDriver(bin = "gemini", model?: string): CliDriver {
       if (!version) return null;
       const models: CliModel[] = model ? [{ slug: model, name: model, efforts: [] }] : [];
       return { cli: "gemini-cli", version, loggedIn: null, models };
+    },
+  };
+}
+
+/** Claude Code accepts these aliases for its current models. */
+export const CLAUDE_CODE_MODELS: CliModel[] = [
+  { slug: "opus", name: "Claude Opus (latest)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+  { slug: "sonnet", name: "Claude Sonnet (latest)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+  { slug: "haiku", name: "Claude Haiku (latest)", efforts: [] },
+];
+
+/**
+ * Claude Code, if the owner installed it. Sign-in happens on the server
+ * (`claude auth login` as the runner's user): its login isn't a device-code
+ * flow the panel can relay.
+ */
+export function claudeCodeDriver(bin = "claude"): CliDriver {
+  const loggedIn = async (): Promise<boolean | null> => {
+    try {
+      const res = await exec(bin, ["auth", "status", "--json"], { input: "", cwd: tmpdir(), timeoutMs: 20_000, env: childEnv() });
+      const start = res.stdout.indexOf("{");
+      if (start < 0) return res.code === 0 ? null : false;
+      const json = JSON.parse(res.stdout.slice(start)) as { loggedIn?: unknown };
+      return typeof json.loggedIn === "boolean" ? json.loggedIn : null;
+    } catch {
+      return null;
+    }
+  };
+  return {
+    cli: "claude-code",
+    bin,
+    adapter: (model, effort) => claudeCodeAdapter(bin, model, effort),
+    async inspect() {
+      const version = await detectVersion(bin);
+      if (!version) return null;
+      return { cli: "claude-code", version, loggedIn: await loggedIn(), models: CLAUDE_CODE_MODELS };
     },
   };
 }

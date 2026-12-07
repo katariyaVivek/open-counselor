@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
-import { accountsIn, deployedUrlIn, jsonArrayIn, localConfig, parseJsonc } from "../setup.mjs";
+import { accountsIn, deployedUrlIn, jsonArrayIn, localConfig, parseJsonc, sourceCommit } from "../setup.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SETUP = join(here, "..", "setup.mjs");
@@ -61,6 +61,16 @@ describe("npm run setup", () => {
     const calls = s.calls.join("\n");
     expect(calls.indexOf("d1 migrations apply")).toBeLessThan(calls.indexOf("deploy --config"));
     expect(s.calls.filter((c) => c.startsWith("deploy") || c.startsWith("d1 migrations")).every((c) => c.includes(join(hub, "wrangler.local.jsonc")))).toBe(true);
+    // The deploy records the source commit: as the version's tag and message, and as GIT_COMMIT for /health.
+    const commit = sourceCommit();
+    expect(commit).toMatch(/^[0-9a-f]{40}(-dirty)?$/);
+    const deployCall = s.calls.find((c) => c.startsWith("deploy"));
+    expect(deployCall).toContain(`--tag ${commit.slice(0, 12)}`);
+    expect(deployCall).toContain(`--var GIT_COMMIT:${commit}`);
+  });
+
+  it("finds no commit outside git", () => {
+    expect(sourceCommit(tmpdir())).toBeNull();
   });
 
   it("reuses everything on a rerun and never rotates secrets", () => {

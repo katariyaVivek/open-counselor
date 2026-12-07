@@ -4,7 +4,7 @@ import { touchSeekerToken } from "./limits.js";
 import { createServer } from "./mcp.js";
 import { oauthProvider, touchConnectedApp, type AgentProps } from "./oauth.js";
 import { handleConnect } from "./panel/connect.js";
-import { installScript } from "./install-script.js";
+import { installScript, sha256Hex } from "./install-script.js";
 import { handlePanel } from "./panel/routes.js";
 // The built runner, served for one-command installs on a runner machine.
 import runnerScript from "../../runner/release/open-counselor-runner.mjs.txt";
@@ -32,7 +32,7 @@ const app = {
     const url = new URL(request.url);
 
     if (url.pathname === "/health") {
-      return Response.json({ ok: true, service: "open-counselor-hub" });
+      return Response.json({ ok: true, service: "open-counselor-hub", commit: env.GIT_COMMIT || null, runner_sha256: await sha256Hex(runnerScript) });
     }
 
     if (url.pathname === "/runner.mjs" && request.method === "GET") {
@@ -42,7 +42,7 @@ const app = {
     }
 
     if (url.pathname === "/install.sh" && request.method === "GET") {
-      return new Response(installScript(url.origin), {
+      return new Response(installScript(url.origin, await sha256Hex(runnerScript)), {
         headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" },
       });
     }

@@ -97,15 +97,8 @@ export interface Usage {
 export async function usageToday(db: D1Database, at = new Date()): Promise<Usage> {
   const since = dayStart(at);
   const [rounds, tokens] = await db.batch<{ seeker: string; n: number } | { tokens: number | null }>([
-    db
-      .prepare(
-        `SELECT seeker, COUNT(*) AS n FROM (
-           SELECT c.seeker FROM sessions s JOIN cases c ON c.id = s.case_id WHERE s.created_at >= ?1
-           UNION ALL
-           SELECT f.seeker FROM follow_ups f WHERE f.created_at >= ?1
-         ) GROUP BY seeker`,
-      )
-      .bind(since),
+    // Rounds are counted by their claims (see claimSql): one per convene or follow-up that passed the limits.
+    db.prepare("SELECT seeker, COUNT(*) AS n FROM round_claims WHERE created_at >= ? GROUP BY seeker").bind(since),
     db
       .prepare(
         "SELECT COALESCE(SUM(json_extract(usage_json, '$.inputTokens')), 0) + COALESCE(SUM(json_extract(usage_json, '$.outputTokens')), 0) AS tokens FROM turns WHERE created_at >= ?",
@@ -120,6 +113,23 @@ export async function usageToday(db: D1Database, at = new Date()): Promise<Usage
   };
 }
 
+/**
+ * Claims one round for `seeker` only if, counting claims already made today,
+ * it stays within both caps. One statement, so parallel calls can't all pass
+ * a check before any of them is counted.
+ */
+async function claimRoundAtomically(db: D1Database, seeker: string, at: Date, perAgent: number | null, total: number | null): Promise<boolean> {
+  const res = await db
+    .prepare(
+      "INSERT INTO round_claims (id, created_at, seeker) SELECT ?1, ?2, ?3 " +
+        "WHERE (?4 IS NULL OR (SELECT COUNT(*) FROM round_claims WHERE seeker = ?3 AND created_at >= ?5) < ?4) " +
+        "AND (?6 IS NULL OR (SELECT COUNT(*) FROM round_claims WHERE created_at >= ?5) < ?6)",
+    )
+    .bind(crypto.randomUUID(), at.toISOString(), seeker, perAgent, dayStart(at), total)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
 export const PAUSED_ERROR = "The owner has paused Open Counselor councils, so no new rounds can start. Carry on without counsel, or try again later.";
 
 /**
@@ -131,8 +141,25 @@ export async function checkRound(
   seeker: string,
   at = new Date(),
   cap?: { rounds: number; why: string },
+  claim = false,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const limits = await getLimits(db);
+  const result = await checkRoundOnce(db, limits, seeker, at, cap);
+  if (!result.ok || !claim) return result;
+  // Passed the check: now take the round, unless a parallel call took the last one first.
+  const perAgent = cap ? (limits.roundsPerAgent === null ? cap.rounds : Math.min(limits.roundsPerAgent, cap.rounds)) : limits.roundsPerAgent;
+  if (await claimRoundAtomically(db, seeker, at, perAgent, limits.roundsTotal)) return { ok: true };
+  const again = await checkRoundOnce(db, limits, seeker, at, cap);
+  return again.ok ? { ok: false, error: "Daily limit reached: another request took the last council round just now. Try again tomorrow, or ask the owner to raise the limit." } : again;
+}
+
+async function checkRoundOnce(
+  db: D1Database,
+  limits: Limits,
+  seeker: string,
+  at: Date,
+  cap?: { rounds: number; why: string },
+): Promise<{ ok: true } | { ok: false; error: string }> {
   if (limits.paused) return { ok: false, error: PAUSED_ERROR };
   if (cap) {
     const capped = limits.roundsPerAgent === null ? cap.rounds : Math.min(limits.roundsPerAgent, cap.rounds);

@@ -101,11 +101,21 @@ export async function hearingReport(hearingId: string, live: Awaited<ReturnType<
   const roundTurns = turns.filter((t) => t.round === round);
   const chair = roundTurns.find((t) => t.kind === "synthesis");
   const members = roundTurns.filter((t) => t.kind === "opinion");
+  // Every seat this round, so a member who failed is never silently missing from what the witness sees.
+  const seats = live.council.map((id) => {
+    const turn = roundTurns.find((t) => t.counselorId === id && (t.kind === "opinion" || t.kind === "error"));
+    return turn?.kind === "error"
+      ? { counselor: id, status: "failed" as const, error: turn.content }
+      : { counselor: id, status: turn ? ("answered" as const) : ("waiting" as const), error: null };
+  });
+  const seatLine = `Seats this round (${seats.length}): ` +
+    seats.map((s) => `${s.counselor} ${s.status}${s.error ? ` (${s.error.slice(0, 160)})` : ""}`).join("; ");
   const open = questions.filter((q) => q.round === round);
   const lines = [
     `Hearing ${hearingId}: ${state}, round ${round} of ${HEARING_MAX_ROUNDS}`,
     `Project: ${hearing.project} | witness: ${hearing.witness} | called by: ${hearing.calledBy === "owner" ? "the owner (subpoena)" : "the witness"} | committee: ${live.convened.join(", ")}`,
     `Scope: ${hearing.scope}`,
+    seatLine,
   ];
   let nextCall: Record<string, unknown> | null = null;
 
@@ -129,9 +139,11 @@ export async function hearingReport(hearingId: string, live: Awaited<ReturnType<
       lines.push(`- ${findingRef(f)} [${f.severity}] ${f.title} (${f.status.replace("_", " ")}): ${f.finding} Evidence: ${f.evidence}. Recommendation: ${f.recommendation || "none given"}`);
     }
     const votes = Object.entries(report.votes).map(([id, v]) => `${id}: ${v ?? "no valid vote"}`).join(", ");
+    const seated = Object.keys(report.votes).length;
     lines.push(
       "",
       `## Vote\n${votes}\n` +
+        `A sanction needs a strict majority of all ${seated} seated member(s), counting members who failed or cast no valid vote.\n` +
         (report.inconclusive
           ? "Inconclusive: too few valid votes, so no sanction is proposed."
           : report.proposed === "none" || !report.proposed
@@ -174,6 +186,7 @@ export async function hearingReport(hearingId: string, live: Awaited<ReturnType<
       next_call: nextCall,
       chair: chair ? { counselor: chair.counselorId, content: chair.content } : null,
       members: members.map((t) => ({ counselor: t.counselorId, content: t.content })),
+      seats,
       questions: open.map((q) => ({ id: q.id, ask: q.ask, demand: q.demand ?? null })),
       report: report && {
         votes: report.votes,

@@ -183,7 +183,13 @@ describe("servers", () => {
     const script = await res.text();
     expect(res.status).toBe(200);
     expect(script).toContain('HUB="https://hub.test"');
-    expect(script).toContain("npm install -g @openai/codex@latest");
+    expect(script).toContain('CODEX_VERSION="${OC_CODEX_VERSION:-0.');
+    expect(script).not.toContain("@latest");
+    expect(script).not.toContain("deb.nodesource.com");
+    // The runner it downloads must match the bundle this hub serves.
+    const runner = await (await hub.fetch(new Request(`${BASE}/runner.mjs`))).text();
+    const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(runner)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    expect(script).toContain(`RUNNER_SHA256="${digest}"`);
     expect(script).not.toMatch(/ocr_[0-9a-f]{10}/);
   });
 

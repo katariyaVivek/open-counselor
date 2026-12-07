@@ -363,7 +363,7 @@ export async function activeSanction(db: D1Database, witness: string): Promise<S
  * - testimony: answering a subpoena and testifying. Only the owner's pause switch stops it,
  *   so an agent can always comply.
  */
-export async function checkAccess(db: D1Database, seeker: string, purpose: "council" | "petition" | "testimony"): Promise<Result> {
+export async function checkAccess(db: D1Database, seeker: string, purpose: "council" | "petition" | "testimony", opts: { claim?: boolean } = {}): Promise<Result> {
   if (purpose === "testimony") return (await isPaused(db)) ? { ok: false, error: PAUSED_ERROR } : { ok: true };
   const [sanction, subpoenas] = await Promise.all([activeSanction(db, seeker), listSubpoenas(db, { witness: seeker })]);
   if (sanction?.level === "suspend") {
@@ -385,7 +385,8 @@ export async function checkAccess(db: D1Database, seeker: string, purpose: "coun
       error: `You (${seeker}) are under subpoena to testify about ${s.project}. Councils resume once the committee files its report or the owner cancels the subpoena. Next: ${how}.`,
     };
   }
-  return checkRound(db, seeker, new Date(), sanction?.level === "restrict" ? { rounds: RESTRICTED_ROUNDS, why: `restricted after oversight hearing ${sanction.hearingId}` } : undefined);
+  const cap = sanction?.level === "restrict" ? { rounds: RESTRICTED_ROUNDS, why: `restricted after oversight hearing ${sanction.hearingId}` } : undefined;
+  return checkRound(db, seeker, new Date(), cap, purpose === "council" && !!opts.claim);
 }
 
 /** What an agent should know on every call: subpoenas, hearings awaiting it, open findings, sanctions. Bounded, no witness prose. */

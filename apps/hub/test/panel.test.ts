@@ -1,6 +1,6 @@
 import { flashOf, panel } from "./helpers.js";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { hasValidSession, issueCookie } from "../src/panel/session-cookie.js";
 import { TEST_PANEL_TOKEN, TEST_TOKEN } from "./constants.js";
@@ -15,7 +15,7 @@ async function get(path: string, withCookie = true) {
   return hub.fetch(new Request(`${BASE}${path}`, { headers: withCookie ? { cookie } : {}, redirect: "manual" }));
 }
 
-beforeAll(async () => {
+async function panelCookie(): Promise<string | null> {
   const login = await hub.fetch(
     new Request(`${BASE}/panel/login`, {
       method: "POST",
@@ -24,8 +24,12 @@ beforeAll(async () => {
       redirect: "manual",
     }),
   );
-  expect(login.status).toBe(303);
-  cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];
+  return login.status === 303 ? (login.headers.get("set-cookie") ?? "").split(";")[0] : null;
+}
+
+beforeAll(async () => {
+  cookie = (await panelCookie()) ?? "";
+  expect(cookie).not.toBe("");
 
   const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
     requestInit: { headers: { authorization: `Bearer ${TEST_TOKEN}` } },
@@ -78,23 +82,87 @@ describe("panel auth", () => {
     expect(res.status).toBe(403);
   });
 
-  it("issues secure cookies that expire and can't be forged", async () => {
-    const setCookie = await issueCookie(TEST_PANEL_TOKEN, Date.parse("2026-01-01T00:00:00Z"));
+  it("issues secure cookies that expire, can't be forged, and name a revocable sign-in", async () => {
+    const db = (env as unknown as { DB: D1Database }).DB;
+    const setCookie = await issueCookie(db, TEST_PANEL_TOKEN, undefined, Date.parse("2026-01-01T00:00:00Z"));
     expect(setCookie).toMatch(/HttpOnly; Secure; SameSite=Strict/);
     const value = setCookie.split(";")[0];
     const req = (c: string) => new Request(BASE, { headers: { cookie: c } });
-    expect(await hasValidSession(req(value), TEST_PANEL_TOKEN, Date.parse("2026-01-02T00:00:00Z"))).toBe(true);
-    expect(await hasValidSession(req(value), TEST_PANEL_TOKEN, Date.parse("2026-03-01T00:00:00Z"))).toBe(false);
-    expect(await hasValidSession(req(value), "a-different-panel-token-0123456789")).toBe(false);
+    expect(await hasValidSession(req(value), TEST_PANEL_TOKEN, db, Date.parse("2026-01-02T00:00:00Z"))).toBe(true);
+    expect(await hasValidSession(req(value), TEST_PANEL_TOKEN, db, Date.parse("2026-03-01T00:00:00Z"))).toBe(false);
+    expect(await hasValidSession(req(value), "a-different-panel-token-0123456789", db, Date.parse("2026-01-02T00:00:00Z"))).toBe(false);
     const [name, v] = value.split("=");
-    const forged = `${name}=${Number(v.split(".")[0]) + 999999}.${v.split(".")[1]}`;
-    expect(await hasValidSession(req(forged), TEST_PANEL_TOKEN, Date.parse("2026-01-02T00:00:00Z"))).toBe(false);
+    const [sid, exp, mac] = v.split(".");
+    const later = `${name}=${sid}.${Number(exp) + 999999}.${mac}`;
+    expect(await hasValidSession(req(later), TEST_PANEL_TOKEN, db, Date.parse("2026-01-02T00:00:00Z"))).toBe(false);
+    const otherSid = `${name}=AAAAAAAAAAAAAAAAAAAAAA.${exp}.${mac}`;
+    expect(await hasValidSession(req(otherSid), TEST_PANEL_TOKEN, db, Date.parse("2026-01-02T00:00:00Z"))).toBe(false);
+    // A cookie from before sign-ins were recorded (v1: expiry.mac) no longer works.
+    expect(await hasValidSession(req(`${name}=${exp}.${mac}`), TEST_PANEL_TOKEN, db, Date.parse("2026-01-02T00:00:00Z"))).toBe(false);
   });
 
-  it("logs out", async () => {
-    const res = await hub.fetch(new Request(`${BASE}/panel/logout`, { method: "POST", headers: { cookie }, redirect: "manual" }));
+  it("logs out, and the cookie stops working even if it was copied", async () => {
+    const p = await panel();
+    expect((await p.get("/panel")).status).toBe(200);
+    const res = await p.post("/panel/logout", {});
     expect(res.status).toBe(303);
     expect(res.headers.get("set-cookie")).toContain("Max-Age=0");
+    const after = await p.get("/panel");
+    expect(after.status).toBe(303);
+    expect(after.headers.get("location")).toBe("/panel/login");
+  });
+
+  it("signs out everywhere", async () => {
+    const [a, b] = [await panel(), await panel()];
+    const page = await (await a.get("/panel/connections")).text();
+    expect(page).toContain("Sign out everywhere");
+    expect((await a.post("/panel/logout-everywhere", {})).status).toBe(303);
+    expect((await a.get("/panel")).status).toBe(303);
+    expect((await b.get("/panel")).status).toBe(303);
+    cookie = (await panelCookie()) ?? ""; // later tests sign in again
+  });
+
+  it("throttles wrong tokens per client, refusing even the right one while over the limit", async () => {
+    const attempt = (token: string, ip: string) =>
+      hub.fetch(new Request(`${BASE}/panel/login`, {
+        method: "POST",
+        body: new URLSearchParams({ token }),
+        headers: { "content-type": "application/x-www-form-urlencoded", origin: BASE, "cf-connecting-ip": ip },
+        redirect: "manual",
+      }));
+    for (let i = 0; i < 10; i++) expect((await attempt(`wrong-${i}`, "203.0.113.7")).status).toBe(401);
+    expect((await attempt(TEST_PANEL_TOKEN, "203.0.113.7")).status).toBe(429);
+    expect((await attempt(TEST_PANEL_TOKEN, "203.0.113.8")).status).toBe(303); // another client is unaffected
+    const authorize = await hub.fetch(new Request(`${BASE}/authorize/login`, {
+      method: "POST",
+      body: new URLSearchParams({ token: TEST_PANEL_TOKEN, next: "/authorize?x=1" }),
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: BASE, "cf-connecting-ip": "203.0.113.7" },
+      redirect: "manual",
+    }));
+    expect(authorize.status).toBe(429); // the connect sign-in shares the budget
+  });
+
+  it("throttles wrong tokens across the hub", async () => {
+    const db = (env as unknown as { DB: D1Database }).DB;
+    const now = new Date().toISOString();
+    await db.batch(Array.from({ length: 100 }, (_, i) => db.prepare("INSERT INTO login_failures (created_at, client) VALUES (?, ?)").bind(now, `seeded-${i}`)));
+    const res = await hub.fetch(new Request(`${BASE}/panel/login`, {
+      method: "POST",
+      body: new URLSearchParams({ token: TEST_PANEL_TOKEN }),
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: BASE, "cf-connecting-ip": "198.51.100.1" },
+      redirect: "manual",
+    }));
+    expect(res.status).toBe(429);
+    await db.prepare("DELETE FROM login_failures WHERE client LIKE 'seeded-%'").run();
+  });
+
+  it("refuses a cross-site POST that carries no Origin", async () => {
+    const res = await hub.fetch(new Request(`${BASE}/panel/logout`, {
+      method: "POST",
+      headers: { cookie, "sec-fetch-site": "cross-site" },
+      redirect: "manual",
+    }));
+    expect(res.status).toBe(403);
   });
 });
 

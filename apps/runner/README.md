@@ -1,7 +1,7 @@
 # Open Counselor runner
 
 Puts your subscriptions on councils. The runner drives the **official** CLIs
-(`codex` for ChatGPT) on an always-on machine and connects *outbound* to your
+(`codex` for ChatGPT, and `claude` for Claude if you install it) on an always-on machine and connects *outbound* to your
 hub over a WebSocket. No open ports.
 
 You don't configure it by hand: in the control panel, **Connections → Add a
@@ -22,6 +22,11 @@ Oracle Cloud server: [`docs/runner-oracle.md`](../../docs/runner-oracle.md).
 - **Answers turns.** Each turn names the CLI, model and effort. The runner
   starts the CLI in a fresh, empty temp folder with the prompt on stdin:
   `codex exec --sandbox read-only --ephemeral --model <m> --config model_reasoning_effort="<e>" --output-last-message <file> -`.
+  For Claude Code:
+  `claude --print --output-format json --tools "" --strict-mcp-config --no-session-persistence --model <m> --effort <e>`
+  (no tools, no MCP servers, nothing saved). Claude Code signs in on the
+  machine (`sudo -iu counselor claude auth login`); its login isn't a device
+  code the panel can relay.
   It scrubs secrets from the answer, sends it back and deletes the folder.
 
 Up to `OC_MAX_CONCURRENCY` turns run at once; each is killed after the hub's
@@ -49,8 +54,8 @@ The setup command writes these to `/etc/open-counselor/runner.env`.
 | `OC_HUB_URL` | required | e.g. `https://open-counselor-hub.<you>.workers.dev` |
 | `OC_RUNNER_TOKEN` | required | A token from the panel (Connections → Add a server), or one in the hub's `RUNNER_TOKENS` secret |
 | `OC_MAX_CONCURRENCY` | `3` | Turns answered at the same time |
-| `OC_CLIS` | `codex,gemini-cli` | Which CLIs to offer if installed |
-| `OC_CODEX_BIN` / `OC_GEMINI_BIN` | `codex` / `gemini` | CLI paths |
+| `OC_CLIS` | `codex,gemini-cli,claude-code` | Which CLIs to offer if installed. The setup command writes the ones you chose to install (default `codex`) |
+| `OC_CODEX_BIN` / `OC_GEMINI_BIN` / `OC_CLAUDE_BIN` | `codex` / `gemini` / `claude` | CLI paths |
 | `OC_GEMINI_MODEL` | CLI default | Model for `gemini-cli` (only accounts that still have Gemini CLI access) |
 
 ## Develop
@@ -60,6 +65,10 @@ npm test              # drivers, sign-in, turns, scrubbing (uses fake CLIs in te
 npm run build         # dist/open-counselor-runner.mjs + release copy served by the hub
 ```
 
+The hub serves `release/open-counselor-runner.mjs.txt` and pins its SHA-256 in
+`install.sh`; a test fails if that file isn't what the source builds to, so
+rebuild and commit it with every runner change.
+
 Run locally against a dev hub (`npm run dev:local` in `apps/hub`) with the fake
 Codex; sign in from the panel and it "logs in" after `FAKE_LOGIN_DELAY_MS`:
 
@@ -68,5 +77,10 @@ HOME=$(mktemp -d) FAKE_LOGIN_DELAY_MS=5000 OC_HUB_URL=http://localhost:8787 OC_R
 OC_CLIS=codex OC_CODEX_BIN=$PWD/test/fixtures/fake-codex.mjs node dist/open-counselor-runner.mjs
 ```
 
-Claude Code is not offered yet: Anthropic's terms for automated use of consumer
-plans are being checked first (milestone M4).
+## Which subscriptions to use is your call
+
+The runner can drive Codex and Claude Code. Whether running your personal
+ChatGPT or Claude plan this way fits that provider's terms is between you and
+the provider: check before you install one. The setup command installs Codex
+by default and Claude Code only when you ask (`OC_CLIS`); API keys in the panel
+are the alternative.

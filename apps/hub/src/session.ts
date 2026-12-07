@@ -1,3 +1,4 @@
+import { scrubText } from "./scrub.js";
 import { DurableObject } from "cloudflare:workers";
 import {
   followUpMessages,
@@ -347,6 +348,37 @@ export class CouncilSession extends DurableObject<HubEnv> {
     const keys = [...(await this.ctx.storage.list({ prefix: "pack:" })).keys()];
     if (keys.length) await this.ctx.storage.delete(keys);
     return true;
+  }
+
+  /**
+   * The live half of a scrub (see scrub.ts): rewrites the text in the stored
+   * state and drops any code still held, since a secret may span its chunks.
+   * Refused while a round runs.
+   */
+  async scrub(variants: string[]): Promise<{ ok: true; changed: boolean; packsDropped: number } | { ok: false; error: string }> {
+    const state = await this.ctx.storage.get<SessionState>("state");
+    if (state && state.phase !== "done" && state.phase !== "failed") {
+      return { ok: false, error: "The council is still working on this session; scrub it once the round finishes." };
+    }
+    let changed = false;
+    // Walk string values only, so the scrub can never break the state's structure.
+    const walk = (v: unknown): unknown => {
+      if (typeof v === "string") {
+        const out = scrubText(v, variants);
+        if (out !== v) changed = true;
+        return out;
+      }
+      if (Array.isArray(v)) return v.map(walk);
+      if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+      return v;
+    };
+    if (state) {
+      const next = walk(state) as SessionState;
+      if (changed) await this.ctx.storage.put("state", next);
+    }
+    const keys = [...(await this.ctx.storage.list({ prefix: "pack:" })).keys()];
+    if (keys.length) await this.ctx.storage.delete(keys);
+    return { ok: true, changed, packsDropped: keys.length };
   }
 
   /** For tests: whether the session still holds pack content. */
