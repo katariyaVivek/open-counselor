@@ -341,3 +341,8 @@ export const VERDICT_LABEL: Record<Verdict, string> = {
   misleading: "counsel was wrong",
 };
 export const FOLLOWED_LABEL: Record<Followed, string> = { yes: "followed", partly: "partly followed", no: "not followed" };
+
+/** "followed, counsel helped": the short label for an outcome, from whatever parts it has. */
+export function outcomeHead(o: Pick<OutcomeRecord, "followed" | "verdict">): string {
+  return [o.followed ? FOLLOWED_LABEL[o.followed] : null, o.verdict ? VERDICT_LABEL[o.verdict] : null].filter(Boolean).join(", ");
+}

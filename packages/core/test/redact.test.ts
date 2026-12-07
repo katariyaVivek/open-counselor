@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { redact } from "../src/redact.js";
+import { createRedactor, redact } from "../src/redact.js";
 
 describe("redact", () => {
   it("removes common provider keys", () => {
@@ -55,5 +55,17 @@ describe("redact", () => {
       "password: [REDACTED:assigned-secret]",
     ].join("\n");
     expect(redact(input)).toEqual({ text: input, findings: [] });
+  });
+});
+
+describe("createRedactor", () => {
+  it("collects findings across fields and keeps empty values apart", () => {
+    const { clean, optional, findings } = createRedactor();
+    expect(clean("token = abcdefghijklmnop1234")).toBe("token = [REDACTED:assigned-secret]");
+    expect(clean(undefined)).toBeUndefined();
+    expect(clean("")).toBe("");
+    expect(optional("   ")).toBeUndefined();
+    expect(optional("Bearer abcdefghijklmnopqrstuvwxyz")).toBe("Bearer [REDACTED:bearer]");
+    expect(findings).toEqual(["assigned-secret", "bearer"]);
   });
 });

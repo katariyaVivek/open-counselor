@@ -157,8 +157,18 @@ describe("runners and the council", () => {
     await p.post("/panel/council/add", { source: "cli:codex", model: "fake-small", effort: "low", in_default: "0" });
     const client = await mcp();
     const res = await client.callTool({ name: "convene", arguments: { ...kase, counselors: ["fake-small-low", "mock-a"], wait_seconds: 1 } });
-    const s = res.structuredContent as Structured & { session_id: string };
+    const s = res.structuredContent as Structured & {
+      session_id: string;
+      progress: { answered: number; total: number };
+      next_call: { tool: string; arguments: { session_id: string; wait_seconds: number } } | null;
+      waiting_on: string[];
+    };
     expect(s.status).toBe("running");
+    // A running report says exactly what to call next, and how far the council has got.
+    expect(s.next_call).toEqual({ tool: "get_session", arguments: { session_id: s.session_id, wait_seconds: 55 } });
+    expect(s.progress.total).toBe(2);
+    expect(s.waiting_on).toContain("fake-small-low");
+    expect((res.content as Array<{ text: string }>)[0].text).toContain(`Next: call get_session with session_id "${s.session_id}" and wait_seconds 55`);
     const f = await client.callTool({
       name: "follow_up",
       arguments: { session_id: s.session_id, evidence: "Error: timed out after 30s at dispatch (hub.ts:12)", wait_seconds: 0 },

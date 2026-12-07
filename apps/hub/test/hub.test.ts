@@ -110,6 +110,9 @@ describe("council sessions over MCP", () => {
 
     const again = await client.callTool({ name: "get_session", arguments: { session_id: s.session_id } });
     expect((again.structuredContent as Structured).synthesis).toEqual(s.synthesis);
+    const done = again.structuredContent as { next_call: unknown; progress: { answered: number; total: number } };
+    expect(done.next_call).toBeNull(); // nothing to wait for
+    expect(done.progress).toEqual({ answered: 2, total: 2 });
   });
 
   it("records a failing counselor and still answers with the rest", async () => {
@@ -157,6 +160,24 @@ describe("case quality gate", () => {
     expect(msg).toContain("evidence is required for a bug");
     expect(msg).toContain("attempts is required");
     expect(await db.prepare("SELECT COUNT(*) AS n FROM cases").first<number>("n")).toBe(before);
+    // Every issue at once, by field, plus a fill-in template for the kind.
+    const sc = res.structuredContent as { sent_back: boolean; issues: Array<{ field: string }>; template: Record<string, string> };
+    expect(sc.sent_back).toBe(true);
+    expect(sc.issues.map((i) => i.field).sort()).toEqual(["attempts", "evidence", "problem"]);
+    expect(Object.keys(sc.template)).toEqual(expect.arrayContaining(["kind", "title", "problem", "attempts", "evidence", "question"]));
+    expect(msg).toContain("Fields a bug case needs");
+  });
+
+  it("warns about secrets in a case it sends back, without storing anything", async () => {
+    const client = await connect();
+    const res = await client.callTool({
+      name: "convene",
+      arguments: { kind: "decision", title: "Leaky and thin", problem: "Our key is api_key=abcdef1234567890 and it fails.", question: "What now?", wait_seconds: 0 },
+    });
+    expect(res.isError).toBe(true);
+    const msg = (res.content as Array<{ text: string }>)[0].text;
+    expect(msg).toContain("contained 1 likely secret(s). Nothing was shared or stored");
+    expect(msg).not.toContain("abcdef1234567890");
   });
 
   it("passes a complete bug case and shows its evidence to counselors", async () => {

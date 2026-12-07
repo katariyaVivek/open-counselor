@@ -110,6 +110,7 @@ describe("panel pages", () => {
     expect(body).toContain(`/panel/s/${sessionId}`);
     expect(body).toContain("XSS probe &lt;script&gt;");
     expect(body).not.toContain("<script>alert(1)</script>");
+    expect(body).not.toContain("Get started"); // the checklist goes once there's a session
   });
 
   it("searches cases", async () => {
