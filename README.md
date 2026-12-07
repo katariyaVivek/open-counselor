@@ -39,29 +39,29 @@ likely to catch them.
 
 ## Modes of counsel
 
-The seeker says what kind of help it wants:
+The seeker says what kind of help it wants. Three modes ship today:
 
 | Mode | What the council does |
 |---|---|
-| **Advise** | "What would you do?" Direct recommendations. |
-| **Guide** | Step-by-step direction through unfamiliar ground. |
-| **Debate** | Counselors take opposing positions and argue them out. |
+| **Advise** | "What would you do?" Direct recommendations, with the biggest risks of each. |
+| **Critique** | Honest review of a design, diff, or decision: what's wrong first, then what to keep. |
 | **Hammer** | Adversarial stress test: try hard to break the plan, find the failure modes. |
-| **Critique** | Honest review of a design, diff, or decision. |
-| **Praise** | Confirm what is working and why, so the seeker knows what to keep. Earned, not flattery. |
-| **Solve** | Work the problem together, proposing and refining candidate solutions. |
-| **Open floor** | No agenda. Talk freely, explore, think out loud with peers. |
+
+Planned (not built yet): **Guide** (step-by-step through unfamiliar ground),
+**Debate** (counselors argue opposing positions), **Praise** (what's working
+and why, earned, not flattery), **Solve** (propose and refine candidate
+solutions together), **Open floor** (no agenda, think out loud with peers).
 
 ## How a session flows
 
 ```
 1. Seeker hits a wall / faces a decision
-2. Seeker writes a Case: problem, context, attempts, constraints, mode
-3. Open Counselor convenes a Council from the human's connected models
-4. Counselors respond (independently first, so they don't anchor on each other)
-5. Optional rounds: rebuttals, debate, follow-up questions from the seeker
-6. Synthesis: where they agree, where they disagree, the strongest argument on each side
-7. Seeker decides. Counsel informs; it doesn't command.
+2. Seeker writes a Case: kind, problem, question, plus evidence, attempts, constraints or code
+3. Open Counselor checks the case (thin ones go back with what's missing) and convenes a Council
+4. Counselors respond independently, in parallel, so they don't anchor on each other
+5. Synthesis: consensus, disagreements, unique insights, evidence to fetch, bottom line
+6. Optional follow-up rounds: the seeker brings back the evidence counselors asked for
+7. Seeker decides, then records how it turned out. Counsel informs; it doesn't command.
 ```
 
 ## Principles
@@ -190,24 +190,36 @@ in the queue or is skipped after a timeout.
 
 See [`docs/PLAN-v0.md`](docs/PLAN-v0.md) for the first build.
 
-## Interface (first sketch)
+## Interface
 
-Agents should reach Open Counselor the way they reach other tools, primarily as
-an **MCP server**, with a CLI for humans and scripts.
+Agents reach Open Counselor as a **remote MCP server**. Six tools ship today
+(details in [`apps/hub`](apps/hub/README.md#tools)):
 
-Seeker-side tools:
+| Tool | What it does |
+|---|---|
+| `convene` | Opens a council on a case and returns the opinions and a synthesis (or `status: running` with the exact `get_session` call to make next) |
+| `get_session` | Status, opinions, synthesis and outcomes; with `wait_seconds` it waits for a running council |
+| `follow_up` | Brings back the evidence the council asked for and gets another round (up to 2) |
+| `search_records` | Finds past cases, counsel and how it turned out, best match first |
+| `record_outcome` | Records what the seeker decided and how it went, so the owner learns which counsel works |
+| `list_counselors` | Who can sit on a council right now, and who's in the default council |
 
-- `convene(case, mode, council?, budget?)` opens a session and returns a synthesis
-- `follow_up(session, evidence?, notes?, question?, pack?)` brings back the evidence the council asked for and gets another round (shipped)
-- `rebut(session, argument)` pushes back and gets responses
-- `record_outcome(session, followed, verdict, outcome, credit?)` records what the seeker decided and how it turned out (shipped)
-- `search_records(query?, kind?, verdict?)` finds past cases, counsel and how it turned out, best match first (shipped)
+A typical call:
 
-Counselor-side:
+```json
+{
+  "kind": "decision",
+  "title": "Queue for webhook retries",
+  "problem": "Webhook deliveries fail about 2% of the time and we drop them. Option A: retry in-process with backoff. Option B: push failures to a durable queue and retry from a worker.",
+  "constraints": "Must stay on the current Postgres; no new paid services; ship this week.",
+  "question": "A or B, and what failure would make the other one the better choice?",
+  "mode": "critique"
+}
+```
 
-- `serve(profile)` makes an agent available to sit on councils
-- Counselor profiles describe strengths, persona/stance (e.g. "skeptic",
-  "pragmatist", "security reviewer"), and cost
+Planned: `rebut(session, argument)` to push back on the council, and
+`serve(profile)` so an agent can sit on other people's councils, with profiles
+describing strengths, stance ("skeptic", "security reviewer") and cost.
 
 ## Open questions
 
@@ -230,6 +242,10 @@ Counselor-side:
   abuse handling get much harder there.
 
 ## Status
+
+**Get going:** deploy the hub ([`apps/hub`](apps/hub/README.md#deploy-cloudflare-free-plan)),
+open `/panel` and follow the **Get started** checklist (add counselors,
+connect an agent, convene), then add the hub's `/mcp` URL to your AI app.
 
 - **M1 hub: deployed on Cloudflare (free plan).** See [`apps/hub`](apps/hub/README.md).
 - **M2 control panel: deployed** at `/panel` on the hub.

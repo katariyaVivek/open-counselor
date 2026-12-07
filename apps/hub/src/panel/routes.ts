@@ -20,6 +20,8 @@ import { formatTokens, html, markdown, page, timeAgo, type Raw } from "./html.js
 import { counselorStats, listSessions, outcomeTotals, sessionExtras, statusFromEvent, totals } from "./queries.js";
 import { checkLoginToken, clearCookie, hasValidSession, issueCookie, panelConfigured } from "./session-cookie.js";
 import { pauseBanner } from "./agents.js";
+import { listSeekerTokens } from "../limits.js";
+import { listConnectedApps } from "../oauth.js";
 import { flash as flashMessage } from "./forms.js";
 import { handleSettings } from "./settings.js";
 
@@ -139,6 +141,42 @@ function statusPill(status: string): Raw {
   return html`<span class="pill ${status}">${status}</span>`;
 }
 
+/**
+ * Shown until the first session: the three steps from a fresh hub to a working
+ * council, each ticked off once it's done.
+ */
+async function gettingStarted(env: HubEnv, origin: string): Promise<Raw> {
+  const [counselors, tokens, apps] = await Promise.all([
+    availableCounselors(env),
+    listSeekerTokens(env.DB),
+    listConnectedApps(env, origin).catch(() => []),
+  ]);
+  const hasCounselors = counselors.length > 0;
+  const hasAgent = apps.length > 0 || tokens.some((tk) => !tk.revokedAt);
+  const step = (done: boolean, title: string, body: Raw) =>
+    html`<li><b>${done ? "✓ " : ""}${title}</b>${done ? html` <span class="pill ok">done</span>` : ""}<div class="small muted">${body}</div></li>`;
+  return html`<div class="card" id="getting-started">
+    <h2>Get started</h2>
+    <ol>
+      ${step(
+        hasCounselors,
+        "Add counselors",
+        html`Models from different families make the best council: an API key (a free Gemini key works), a custom provider, or a subscription through a server. <a href="/panel/council/add">Add counselors</a>`,
+      )}
+      ${step(
+        hasAgent,
+        "Connect an agent",
+        html`Add <code>${origin}/mcp</code> as a connector in your AI app (Claude, Claude Code, ChatGPT, Codex) and sign in, or <a href="/panel/connections#agents">create a token</a> for scripts and CI.`,
+      )}
+      ${step(
+        false,
+        "Ask your agent to convene a council",
+        html`For example: “Use open-counselor to get a critique of this plan before you start.” The session shows up here.`,
+      )}
+    </ol>
+  </div>`;
+}
+
 async function sessionsPage(env: HubEnv, url: URL): Promise<Response> {
   const q = url.searchParams.get("q")?.trim().slice(0, 200) || undefined;
   const before = url.searchParams.get("before") || undefined;
@@ -146,6 +184,7 @@ async function sessionsPage(env: HubEnv, url: URL): Promise<Response> {
   const more = rows.length > PAGE_SIZE;
   const shown = rows.slice(0, PAGE_SIZE);
   const anyRunning = shown.some((r) => r.status === "running");
+  const firstRun = t.sessions === 0 && !q && !before ? await gettingStarted(env, url.origin) : "";
 
   const nextHref = more
     ? `/panel?${new URLSearchParams({ ...(q ? { q } : {}), before: shown[shown.length - 1].createdAt })}`
@@ -157,6 +196,7 @@ async function sessionsPage(env: HubEnv, url: URL): Promise<Response> {
       <h1>Sessions</h1>
       ${flashMessage(url)}
       ${banner}
+      ${firstRun}
       <div class="stats">
         <div class="stat"><b>${t.sessions}</b><span>sessions</span></div>
         <div class="stat"><b>${t.last24h}</b><span>last 24 hours</span></div>

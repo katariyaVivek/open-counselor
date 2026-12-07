@@ -19,8 +19,8 @@ remote MCP to convene a council of AI models. Runs on Cloudflare's free plan.
 | Tool | What it does |
 |---|---|
 | `list_counselors` | Counselors that can sit right now, and which are in the default council |
-| `convene` | Opens a council on a case (`kind`, `title`, `problem`, `question`, optional `context`, `evidence`, `attempts`, `constraints`, `pack`) in a `mode` (`advise`, `critique`, `hammer`). Waits up to `wait_seconds` (max 55) and returns opinions plus synthesis |
-| `get_session` | Status, opinions, synthesis and recorded outcomes of a session (latest round first, every round in `rounds`); can wait too |
+| `convene` | Opens a council on a case (`kind`, `title`, `problem`, `question`, optional `context`, `evidence`, `attempts`, `constraints`, `pack`) in a `mode` (`advise`, `critique`, `hammer`). Waits up to `wait_seconds` (max 55) and returns opinions plus synthesis. If the council is still working, the answer has `progress` and `next_call` (the exact `get_session` call to make) |
+| `get_session` | Status, opinions, synthesis and recorded outcomes of a session (latest round first, every round in `rounds`). With `wait_seconds` (max 55) it returns as soon as a running council finishes, so seekers don't need to sleep between polls |
 | `follow_up` | Another round with the same council once it has answered: `evidence` (what counselors asked for, verbatim), `notes`, an optional sharper `question`, more code in `pack`, optionally only some `counselors`. Up to 2 follow-ups per session |
 | `search_records` | Past sessions matching `query` (words, or "quoted phrases"), optionally only a `kind` or a latest-outcome `verdict`; best match first, each with its bottom line and latest outcome. No query lists recent sessions |
 | `record_outcome` | Records what the seeker decided and how it turned out: `followed` (yes/partly/no), `verdict` (helped/partly/no_help/misleading), `outcome` (what happened and how it's known), optional `decision` and `credit` (counselors whose advice proved right). Call again if the story changes; every record is kept |
@@ -44,6 +44,10 @@ counselor is called. Every case has a `kind`:
 | `review` | Judging code, a design or a plan | `context` with the actual thing under review (200+ characters) |
 
 All cases need a real `problem` (80+ characters) and a specific `question`.
+A sent-back case lists every issue at once, with `structuredContent.issues`
+(`field` and `message` each) and a fill-in `template` for its kind (placeholders
+only; the hub never invents facts). Secrets found in a sent-back case are
+reported too, and nothing from it is shared or stored.
 
 **Case packs: the council sees the code.** A seeker can share the code it's
 looking at in `pack`, so counselors judge the same code instead of a summary:
@@ -268,6 +272,8 @@ JavaScript.
   - **Recent changes:** every settings change, recorded append-only (never key
     values).
 - **Sessions:** every council with its synthesis, opinions, case and timeline.
+  Until the first session, a **Get started** checklist walks a new owner
+  through adding counselors, connecting an agent and convening.
 - **Usage stats:** answers, errors and tokens per counselor.
 
 <p>

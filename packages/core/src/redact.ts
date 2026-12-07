@@ -63,3 +63,23 @@ export function redact(input: string): RedactionResult {
   }
   return { text, findings };
 }
+
+/**
+ * Redacts several fields of one request and keeps every finding, so the caller
+ * can tell the seeker how many secrets were stripped (even when the request is
+ * then sent back). `clean` passes undefined through; `optional` also turns
+ * empty or whitespace-only values into undefined.
+ */
+export function createRedactor() {
+  const findings: string[] = [];
+  function clean(s: string): string;
+  function clean(s: string | undefined): string | undefined;
+  function clean(s: string | undefined): string | undefined {
+    if (s === undefined) return undefined;
+    const r = redact(s);
+    findings.push(...r.findings);
+    return r.text;
+  }
+  const optional = (s: string | undefined): string | undefined => (s?.trim() ? clean(s) : undefined);
+  return { clean, optional, findings };
+}

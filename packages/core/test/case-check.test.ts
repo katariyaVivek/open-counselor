@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { checkCase } from "../src/case-check.js";
+import { CASE_KINDS } from "../src/types.js";
+import { CASE_TEMPLATES, caseIssues, checkCase } from "../src/case-check.js";
 import { formatCase } from "../src/prompts.js";
 
 const problem = "The nightly export job started timing out after we moved the database to a new region last week.";
@@ -27,5 +28,18 @@ describe("case quality gate", () => {
     const text = formatCase({ kind: "bug", title: "t", problem, question: "q", evidence: "Error: boom" });
     expect(text).toContain("Kind: a bug");
     expect(text).toContain("## Evidence (verbatim, from the seeker's environment)\nError: boom");
+  });
+
+  it("names the field behind each issue", () => {
+    const issues = caseIssues({ title: "t", problem, question: "Which one?" }, "decision");
+    expect(issues).toEqual([{ field: "question", message: expect.stringMatching(/too vague/) }, { field: "constraints", message: expect.any(String) }]);
+  });
+
+  it("has a template for every kind with only placeholders", () => {
+    for (const kind of CASE_KINDS) {
+      const t = CASE_TEMPLATES[kind];
+      expect(t.kind).toBe(kind);
+      for (const [k, v] of Object.entries(t)) if (k !== "kind") expect(v).toMatch(/^<.*>$/);
+    }
   });
 });
