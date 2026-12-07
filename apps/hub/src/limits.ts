@@ -120,11 +120,31 @@ export async function usageToday(db: D1Database, at = new Date()): Promise<Usage
   };
 }
 
-/** Whether `seeker` may start another round now; if not, why, in words an agent can relay. */
-export async function checkRound(db: D1Database, seeker: string, at = new Date()): Promise<{ ok: true } | { ok: false; error: string }> {
+export const PAUSED_ERROR = "The owner has paused Open Counselor councils, so no new rounds can start. Carry on without counsel, or try again later.";
+
+/**
+ * Whether `seeker` may start another round now; if not, why, in words an agent can relay.
+ * `cap` lowers this agent's daily limit (a restrict sanction); it never raises it.
+ */
+export async function checkRound(
+  db: D1Database,
+  seeker: string,
+  at = new Date(),
+  cap?: { rounds: number; why: string },
+): Promise<{ ok: true } | { ok: false; error: string }> {
   const limits = await getLimits(db);
-  if (limits.paused) {
-    return { ok: false, error: "The owner has paused Open Counselor councils, so no new rounds can start. Carry on without counsel, or try again later." };
+  if (limits.paused) return { ok: false, error: PAUSED_ERROR };
+  if (cap) {
+    const capped = limits.roundsPerAgent === null ? cap.rounds : Math.min(limits.roundsPerAgent, cap.rounds);
+    if (capped !== limits.roundsPerAgent) {
+      const mine = (await usageToday(db, at)).roundsByAgent.get(seeker) ?? 0;
+      if (mine >= capped) {
+        return {
+          ok: false,
+          error: `Daily limit reached: you (${seeker}) are ${cap.why}, so you may start ${capped} council rounds a day and have started ${mine}. The count resets at 00:00 UTC (${resetsIn(at)}).`,
+        };
+      }
+    }
   }
   if (limits.roundsPerAgent === null && limits.roundsTotal === null && limits.tokensPerDay === null) return { ok: true };
   const usage = await usageToday(db, at);

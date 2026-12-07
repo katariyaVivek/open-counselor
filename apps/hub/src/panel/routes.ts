@@ -24,6 +24,7 @@ import { listSeekerTokens } from "../limits.js";
 import { listConnectedApps } from "../oauth.js";
 import { flash as flashMessage } from "./forms.js";
 import { handleSettings } from "./settings.js";
+import { handleOversight } from "./oversight.js";
 
 const PAGE_SIZE = 30;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -72,6 +73,8 @@ export async function handlePanel(request: Request, env: HubEnv): Promise<Respon
   if (!(await hasValidSession(request, token))) return redirect("/panel/login");
   const settings = await handleSettings(request, env, url, path);
   if (settings) return settings;
+  const oversight = await handleOversight(request, env, url, path);
+  if (oversight) return oversight;
   const om = /^\/panel\/s\/([^/]+)\/outcome$/.exec(path);
   if (om && UUID.test(om[1]) && request.method === "POST") return saveOutcome(env, om[1], await request.formData());
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });

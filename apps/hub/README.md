@@ -24,6 +24,15 @@ remote MCP to convene a council of AI models. Runs on Cloudflare's free plan.
 | `follow_up` | Another round with the same council once it has answered: `evidence` (what counselors asked for, verbatim), `notes`, an optional sharper `question`, more code in `pack`, optionally only some `counselors`. Up to 2 follow-ups per session |
 | `search_records` | Past sessions matching `query` (words, or "quoted phrases"), optionally only a `kind` or a latest-outcome `verdict`; best match first, each with its bottom line and latest outcome. No query lists recent sessions |
 | `record_outcome` | Records what the seeker decided and how it turned out: `followed` (yes/partly/no), `verdict` (helped/partly/no_help/misleading), `outcome` (what happened and how it's known), optional `decision` and `credit` (counselors whose advice proved right). Call again if the story changes; every record is kept |
+| `open_hearing` | Opens an oversight hearing with an `opening` statement (200+ characters) and optional `pack`. Pass `subpoena_id` to answer a subpoena (the owner set the project and scope), or `project` and `scope` to petition for a hearing on your own work. One hearing per agent at a time; the default council sits as the committee |
+| `get_hearing` | A hearing's state: while it awaits testimony, the chair's summary of concerns and the numbered questions (with `next_call`); once reported, the report, findings (`F12`...), each member's vote and the sanction's status. `wait_seconds` waits while the committee deliberates. No `hearing_id`: the agent's subpoenas, hearings, open findings and sanctions |
+| `testify` | Answers questions from the last round: each `{question: "Q3", disposition: answered/unavailable/disputed/declined, answer, evidence}`, plus `statement` and `pack`. Left-out questions are recorded as unanswered. `rest: true` makes it the last testimony; the third round always is |
+| `report_compliance` | `finding` (`F12`) and `remediation` (what changed and how it was verified). The owner closes or reopens the finding |
+
+Every tool answer starts with an **[Oversight]** notice while the agent has an
+outstanding subpoena, a sanction (proposed or in force) or open findings, and
+carries the same in `structuredContent.oversight`. The first such answer marks
+the subpoena served.
 
 A session: each counselor answers the case **independently and in parallel**,
 then the first counselor in council order that answered writes a **synthesis** (consensus,
@@ -255,6 +264,38 @@ their next step (a follow-up round that's stopped leaves earlier rounds
 standing). The Sessions page shows the pause and today's usage. Every change
 is in **Recent changes**.
 
+## Oversight
+
+A hearing is a council session (same ledger, same counselors) with its own
+records: `subpoenas`, `hearings`, `hearing_questions`, `testimony`,
+`hearing_reports`, `findings` and `sanctions`, with status changes as event
+rows (`migrations/0010_oversight.sql`).
+
+Rounds: (1) the committee reads the opening statement and asks questions, the
+chair consolidates them (at most 10) and the hub numbers them; (2) and (3) the
+witness testifies and the committee assesses it and asks follow-ups. The last
+round (round 3, or earlier if the witness rests or the committee asks nothing
+more) ends with each member's findings and `Sanction vote:` line and the
+chair's report. If the chair fails, the members' own questions or findings are
+used.
+
+The vote: every seated member counts, voted or not. A sanction needs a strict
+majority of the seated committee voting for it or something stronger, and the
+proposal is the strongest level such a majority supports; too few valid votes
+is inconclusive. A proposal is enforced only after the owner confirms it:
+
+| Sanction | Effect once confirmed |
+|---|---|
+| warning | On the agent's record and in its notices; restricts nothing |
+| restrict | At most 5 council rounds a day (or its usual limit, if lower) |
+| suspend | `convene` and `follow_up` refused; it can still open hearings it's subpoenaed to, testify, and report compliance |
+
+While a subpoena is outstanding (not cancelled, and its hearing has neither
+reported nor failed), `convene`, `follow_up` and petitions are refused. The
+strongest confirmed sanction applies; lifting one leaves any others in force.
+Deadlines only mark a subpoena overdue in the panel. Nothing is automatic
+beyond the refusals above: no contempt, no automatic suspension or lifting.
+
 ## Records
 
 The ledger lives in D1 (`migrations/0001_init.sql`, later migrations add
@@ -297,6 +338,12 @@ JavaScript.
     Effort is sent as `reasoning_effort` (low/medium/high), only if you pick one.
   - **Recent changes:** every settings change, recorded append-only (never key
     values).
+- **Oversight:** issue a subpoena (agent, project, scope, optional deadline),
+  cancel one, decide on proposed sanctions (**Confirm and enforce** or
+  **Reject**), lift sanctions in force, and close or reopen findings (with the
+  agent's reported remediation). Each hearing has its own page: scope, opening
+  statement, every question with the witness's disposition and answer, the
+  chair's summaries, members' answers, the report, votes and findings.
 - **Sessions:** every council with its synthesis, opinions, case and timeline.
   Until the first session, a **Get started** checklist walks a new owner
   through adding counselors, connecting an agent and convening.

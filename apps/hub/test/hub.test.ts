@@ -67,7 +67,7 @@ describe("council sessions over MCP", () => {
   it("lists tools and counselors", async () => {
     const client = await connect();
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-    expect(tools).toEqual(["convene", "follow_up", "get_session", "list_counselors", "record_outcome", "search_records"]);
+    expect(tools).toEqual(["convene", "follow_up", "get_hearing", "get_session", "list_counselors", "open_hearing", "record_outcome", "report_compliance", "search_records", "testify"]);
     const res = await client.callTool({ name: "list_counselors", arguments: {} });
     const ids = (res.structuredContent as { counselors: Array<{ id: string }> }).counselors.map((c) => c.id);
     expect(ids).toEqual(expect.arrayContaining(["mock-a", "mock-b"]));
