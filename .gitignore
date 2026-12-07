@@ -6,3 +6,4 @@ dist/
 *.log
 apps/hub/worker-configuration.d.ts
 .local/
+apps/hub/wrangler.local.jsonc

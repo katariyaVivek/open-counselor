@@ -243,9 +243,11 @@ describing strengths, stance ("skeptic", "security reviewer") and cost.
 
 ## Status
 
-**Get going:** deploy the hub ([`apps/hub`](apps/hub/README.md#deploy-cloudflare-free-plan)),
-open `/panel` and follow the **Get started** checklist (add counselors,
-connect an agent, convene), then add the hub's `/mcp` URL to your AI app.
+**Get going:** clone the repo and run `npm run setup`. It deploys the hub to
+your Cloudflare account (free plan) and prints its panel and MCP URLs
+([details](apps/hub/README.md#deploy-cloudflare-free-plan)). Open `/panel`,
+follow the **Get started** checklist (add counselors, connect an agent,
+convene), and add the hub's `/mcp` URL to your AI app.
 
 - **M1 hub: deployed on Cloudflare (free plan).** See [`apps/hub`](apps/hub/README.md).
 - **M2 control panel: deployed** at `/panel` on the hub.
@@ -270,5 +272,6 @@ connect an agent, convene), then add the hub's `/mcp` URL to your AI app.
 apps/hub/        Cloudflare Worker: remote MCP server, council sessions, ledger, control panel
 apps/runner/     Runner: drives subscription CLIs (codex; gemini-cli for accounts that keep it) as counselors
 packages/core/   Shared types, mode prompts, secret redaction
+scripts/         npm run setup: one-command deploy and redeploy
 docs/            Plans
 ```
