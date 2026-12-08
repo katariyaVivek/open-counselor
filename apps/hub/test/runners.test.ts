@@ -97,7 +97,7 @@ describe("runners and the council", () => {
     await out.welcome;
     const page = await (await p.get("/panel/connections")).text();
     expect(page).toContain("not signed in");
-    expect(page).toContain("sudo -iu counselor ~/.local/bin/agy");
+    expect(page).toContain("sudo -iu counselor /home/counselor/.local/bin/agy");
     out.ws.close(1000, "done");
   });
 

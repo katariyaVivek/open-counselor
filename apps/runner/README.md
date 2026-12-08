@@ -35,7 +35,7 @@ Oracle Cloud server: [`docs/runner-oracle.md`](../../docs/runner-oracle.md).
 runner's user with `curl -fsSL <hub>/install.sh | sudo OC_ANTIGRAVITY=1 bash`
 (later updates keep it current), then sign in once on the server, since `agy`
 has no device-code sign-in the panel could relay:
-`sudo -iu counselor ~/.local/bin/agy`, then
+`sudo -iu counselor /home/counselor/.local/bin/agy`, then
 `sudo systemctl restart open-counselor-runner`. Its models (`agy models`) show
 up in the panel with low, medium and high effort. Each turn runs
 `agy --mode default --output-format json [--model m] [--effort e] -p "<case>"`

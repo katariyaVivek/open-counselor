@@ -21,7 +21,7 @@ import {
 import { CLI_NAMES, counselorStatuses, MAX_COUNCIL } from "../counselors/registry.js";
 
 /** Where the installer puts agy for the runner's user. */
-const ANTIGRAVITY_BIN = "~/.local/bin/agy";
+const ANTIGRAVITY_BIN = "/home/counselor/.local/bin/agy";
 import { CUSTOM_EFFORTS, KeyRejectedError, listProviderModels, PROVIDERS } from "../counselors/providers.js";
 import { onlineRunners, runnerHub } from "../counselors/runner.js";
 import { keysSecretReady } from "../crypto.js";
