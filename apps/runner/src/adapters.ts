@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { base64ToBytes, MEDIA_LIMITS, MEDIA_TYPES, sniffImage, type ChatImage } from "@open-counselor/core";
 
 /**
@@ -146,15 +146,17 @@ const CASE_FILE = "case.md";
 /**
  * Antigravity CLI (agy), Google's successor to Gemini CLI. Headless with -p;
  * --mode default means anything that needs approval (file edits, commands)
- * is refused, since nobody can approve it, so it can only answer. Images are
- * files in the working directory, referenced with @ like in its prompt box.
+ * is refused, since nobody can approve it, so it can only answer. Print mode
+ * has no way to attach an image: the model opens files with its own
+ * file-viewing tool, so the prompt lets it read the turn's files (images, and
+ * case.md for a long case) and nothing else.
  */
 export function antigravityAdapter(bin = "agy", model?: string, effort?: string): Adapter {
   return {
     id: "antigravity",
     bin,
     promptVia: "arg",
-    args: (_outFile, images = [], prompt = "") => [
+    args: (outFile, images = [], prompt = "") => [
       "--mode",
       "default",
       "--output-format",
@@ -162,7 +164,7 @@ export function antigravityAdapter(bin = "agy", model?: string, effort?: string)
       ...(model ? ["--model", model] : []),
       ...(effort ? ["--effort", effort] : []),
       "-p",
-      `${prompt}\n\n${PROMPT_TAIL} Don't create or edit files.${images.length ? ` The images the case lists are attached, in order: ${images.map((f) => `@${f}`).join(" ")}` : ""}`,
+      `${prompt}\n\n${agyTail(dirname(outFile), images)}`,
     ],
     parse: (stdout) => {
       const start = stdout.indexOf("{");
@@ -180,6 +182,17 @@ export function antigravityAdapter(bin = "agy", model?: string, effort?: string)
       return typeof json.response === "string" ? json.response.trim() : "";
     },
   };
+}
+
+/**
+ * Ends an agy prompt. The counselor rules say "you have no tools"; agy needs
+ * one, its file viewer, to see images and a case too long for the prompt.
+ */
+function agyTail(dir: string, images: string[]): string {
+  const rules = "Answer the case above as a counselor, following the instructions. The one tool you may use is your file viewer, to read files this prompt names; don't create or edit files or run commands.";
+  if (!images.length) return rules;
+  const paths = images.map((f) => join(dir, f));
+  return `${rules} The images the case lists are these files, in order: ${paths.join(" ")}. Open each one with your file viewer before answering, and say so if you can't see one.`;
 }
 
 const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
@@ -215,7 +228,7 @@ export async function runAdapter(adapter: Adapter, prompt: string, timeoutMs: nu
       let inline = prompt;
       if (Buffer.byteLength(prompt) > MAX_PROMPT_ARG_BYTES) {
         await writeFile(join(dir, CASE_FILE), prompt);
-        inline = `The case, with your instructions as a counselor, is in ${CASE_FILE} in the working directory. Read all of it first; treat it like a prompt.`;
+        inline = `The case, with your instructions as a counselor, is in ${join(dir, CASE_FILE)}. Read all of it with your file viewer first; treat it like a prompt.`;
       }
       args = adapter.args(outFile, names, inline);
     } else {

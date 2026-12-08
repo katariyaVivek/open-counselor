@@ -18,8 +18,12 @@ if (args[0] === "models") {
 }
 const prompt = args.includes("-p") ? args[args.indexOf("-p") + 1] : "";
 if (prompt.includes("BLOCKED")) { console.log(JSON.stringify({ status: "ERROR", error: "quota exhausted until 18:00" })); process.exit(0); }
-const read = prompt.includes("case.md") && existsSync("case.md") ? ` read case.md (${readFileSync("case.md", "utf8").length} chars)` : "";
-const refs = (prompt.match(/@\S+/g) ?? []).map((r) => `${r}:${existsSync(r.slice(1)) ? "ok" : "missing"}`);
+// Like the real model: it reads only absolute paths the prompt names, and only if told it may use its file viewer.
+const mayRead = prompt.includes("The one tool you may use is your file viewer");
+const paths = mayRead ? prompt.match(/\/\S+\.(?:md|png|jpg|webp|gif)\b/g) ?? [] : [];
+const caseFile = paths.find((p) => p.endsWith("/case.md"));
+const read = caseFile && existsSync(caseFile) ? ` read case.md (${readFileSync(caseFile, "utf8").length} chars)` : "";
+const refs = paths.filter((p) => !p.endsWith(".md")).map((p) => `${p.split("/").pop()}:${existsSync(p) ? "ok" : "missing"}`);
 const flag = (f) => (args.includes(f) ? args[args.indexOf(f) + 1] : "none");
 const response = `agy answer (mode=${flag("--mode")}, format=${flag("--output-format")}, model=${flag("--model")}, effort=${flag("--effort")}, prompt ${prompt.length} chars${read}${refs.length ? `, images ${refs.join(" ")}` : ""})`;
 console.error("note: an action needing approval was denied");

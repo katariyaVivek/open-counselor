@@ -78,9 +78,14 @@ describe("antigravity (agy)", () => {
     expect(text).toMatch(/^agy answer \(mode=default, format=json, model=gemini-4-flash, effort=high, prompt \d+ chars\)$/);
   });
 
-  it("hands images over as @ references to files in the working directory", async () => {
+  it("names images by absolute path and lets agy open them with its file viewer, and nothing else", async () => {
     const png = { name: "shot.png", mimeType: "image/png", data: PNG_1PX };
-    expect(await runAdapter(antigravityAdapter(FAKE_AGY), "the case", 10_000, [png])).toContain("images @image-1.png:ok");
+    expect(await runAdapter(antigravityAdapter(FAKE_AGY), "the case", 10_000, [png])).toContain("images image-1.png:ok");
+    const args = antigravityAdapter("agy").args("/tmp/oc-x/.answer.txt", ["image-1.png"], "the case");
+    const prompt = args[args.indexOf("-p") + 1];
+    expect(prompt).toContain("/tmp/oc-x/image-1.png");
+    expect(prompt).toContain("don't create or edit files or run commands");
+    expect(prompt).not.toContain("Do not run tools");
   });
 
   it("puts a prompt too long for one argument in case.md and asks agy to read it", async () => {

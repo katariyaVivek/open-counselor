@@ -58,7 +58,7 @@ var CASE_REQUIREMENTS = {
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 var PROMPT_TAIL = "Answer the case above as a counselor, following the instructions. Do not run tools.";
 function codexAdapter(bin = "codex", model, effort, id = "codex") {
   return {
@@ -155,7 +155,7 @@ function antigravityAdapter(bin = "agy", model, effort) {
     id: "antigravity",
     bin,
     promptVia: "arg",
-    args: (_outFile, images = [], prompt = "") => [
+    args: (outFile, images = [], prompt = "") => [
       "--mode",
       "default",
       "--output-format",
@@ -165,7 +165,7 @@ function antigravityAdapter(bin = "agy", model, effort) {
       "-p",
       `${prompt}
 
-${PROMPT_TAIL} Don't create or edit files.${images.length ? ` The images the case lists are attached, in order: ${images.map((f) => `@${f}`).join(" ")}` : ""}`
+${agyTail(dirname(outFile), images)}`
     ],
     parse: (stdout) => {
       const start = stdout.indexOf("{");
@@ -183,6 +183,12 @@ ${PROMPT_TAIL} Don't create or edit files.${images.length ? ` The images the cas
       return typeof json.response === "string" ? json.response.trim() : "";
     }
   };
+}
+function agyTail(dir, images) {
+  const rules = "Answer the case above as a counselor, following the instructions. The one tool you may use is your file viewer, to read files this prompt names; don't create or edit files or run commands.";
+  if (!images.length) return rules;
+  const paths = images.map((f) => join(dir, f));
+  return `${rules} The images the case lists are these files, in order: ${paths.join(" ")}. Open each one with your file viewer before answering, and say so if you can't see one.`;
 }
 var EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
 function checkImages(images) {
@@ -211,7 +217,7 @@ async function runAdapter(adapter, prompt, timeoutMs, images = []) {
       let inline = prompt;
       if (Buffer.byteLength(prompt) > MAX_PROMPT_ARG_BYTES) {
         await writeFile(join(dir, CASE_FILE), prompt);
-        inline = `The case, with your instructions as a counselor, is in ${CASE_FILE} in the working directory. Read all of it first; treat it like a prompt.`;
+        inline = `The case, with your instructions as a counselor, is in ${join(dir, CASE_FILE)}. Read all of it with your file viewer first; treat it like a prompt.`;
       }
       args = adapter.args(outFile, names, inline);
     } else {
@@ -483,7 +489,7 @@ function scrub(text, secrets) {
 }
 
 // src/runner.ts
-var RUNNER_VERSION = "0.4.1";
+var RUNNER_VERSION = "0.4.2";
 var REFRESH_MS = 10 * 6e4;
 var PING_MS = 25e3;
 var MAX_BACKOFF_MS = 6e4;

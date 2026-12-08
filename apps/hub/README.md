@@ -111,8 +111,8 @@ seeker attaches images in `pack.media`, in `convene`, `follow_up`,
   out anything secret.
 - **Native image input.** Gemini, OpenAI-compatible APIs (OpenAI,
   OpenRouter, custom) and Workers AI vision models get the images as image
-  input; on a runner, Codex gets them with `--image` and Gemini CLI as `@file`
-  references. Every counselor (and the moderator) also gets a list of the
+  input; on a runner, Codex gets them with `--image`, Gemini CLI as `@file`
+  references, and Antigravity as file paths it opens with its file viewer. Every counselor (and the moderator) also gets a list of the
   images by name and caption, and cites them by name.
 - **Text-only models.** If a model refuses a request with images, it's asked
   again without them and told what it couldn't see, so it says so instead of

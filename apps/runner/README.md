@@ -26,8 +26,8 @@ Oracle Cloud server: [`docs/runner-oracle.md`](../../docs/runner-oracle.md).
 - **Shows counselors the seeker's images.** Images that come with a turn are
   checked (PNG, JPEG, WebP or GIF by their bytes, within the hub's size limits),
   written into the turn's temp folder as `image-1.png`, ... and passed as
-  `codex exec --image image-1.png,image-2.jpg ...` or as `@image-1.png`
-  references in Gemini CLI's prompt. Runners before 0.3.0 ignore images; the
+  `codex exec --image image-1.png,image-2.jpg ...`, as `@image-1.png`
+  references in Gemini CLI's prompt, or to Antigravity by path (below). Runners before 0.3.0 ignore images; the
   case text still lists them, and counselors are told to say when they can't
   see one. Update the runner to show them.
 
@@ -41,7 +41,10 @@ up in the panel; models whose name already ends in an effort (`gemini-4-hydrogen
 `agy --mode default --output-format json [--model m] [--effort e] -p "<case>"`
 in an empty temp folder: in `default` mode anything that needs approval (file
 edits, commands) is refused in headless runs, so it can only answer. A case
-too long for one argument goes in `case.md` there, and images as `@image-1.png`.
+too long for one argument goes in `case.md` there. `agy -p` has no way to
+attach an image, so the prompt names the images by absolute path and lets the
+model open them, and `case.md`, with its file viewer: the one tool it may use.
+Runners before 0.4.2 told it to use no tools, so it couldn't see images.
 
 Up to `OC_MAX_CONCURRENCY` turns run at once; each is killed after the hub's
 timeout (about 4.5 minutes).
