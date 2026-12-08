@@ -157,7 +157,7 @@ function antigravityAdapter(bin = "agy", model, effort) {
     promptVia: "arg",
     args: (outFile, images = [], prompt = "") => [
       "--mode",
-      "default",
+      "plan",
       "--output-format",
       "json",
       ...model ? ["--model", model] : [],
@@ -180,9 +180,18 @@ ${agyTail(dirname(outFile), images)}`
         const msg = typeof json.error === "string" ? json.error : JSON.stringify(json.error ?? json.status);
         throw new Error(`agy: ${msg.slice(0, 500)}`);
       }
-      return typeof json.response === "string" ? json.response.trim() : "";
+      const denied = deniedActions(json.denied_actions);
+      if (denied) console.warn(`antigravity: refused ${denied} (needs approval, which headless runs can't give)`);
+      const text = typeof json.response === "string" ? json.response.trim() : "";
+      if (!text && denied) throw new Error(`agy gave no answer after being refused ${denied}`);
+      return text;
     }
   };
+}
+function deniedActions(value) {
+  if (!Array.isArray(value)) return "";
+  const names = value.map((a) => a && typeof a === "object" && typeof a.action === "string" ? a.action : "an action");
+  return [...new Set(names)].join(", ").slice(0, 200);
 }
 function agyTail(dir, images) {
   const rules = "Answer the case above as a counselor, following the instructions. The one tool you may use is your file viewer, to read files this prompt names; don't create or edit files or run commands.";
@@ -489,7 +498,7 @@ function scrub(text, secrets) {
 }
 
 // src/runner.ts
-var RUNNER_VERSION = "0.4.2";
+var RUNNER_VERSION = "0.4.3";
 var REFRESH_MS = 10 * 6e4;
 var PING_MS = 25e3;
 var MAX_BACKOFF_MS = 6e4;

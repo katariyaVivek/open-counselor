@@ -73,9 +73,9 @@ describe("CLI adapters", () => {
 });
 
 describe("antigravity (agy)", () => {
-  it("runs agy headless in default mode with the model, effort and prompt, and reads its JSON answer", async () => {
+  it("runs agy headless in plan mode with the model, effort and prompt, and reads its JSON answer", async () => {
     const text = await runAdapter(antigravityAdapter(FAKE_AGY, "gemini-4-flash", "high"), "the case", 10_000);
-    expect(text).toMatch(/^agy answer \(mode=default, format=json, model=gemini-4-flash, effort=high, prompt \d+ chars\)$/);
+    expect(text).toMatch(/^agy answer \(mode=plan, format=json, model=gemini-4-flash, effort=high, prompt \d+ chars\)$/);
   });
 
   it("names images by absolute path and lets agy open them with its file viewer, and nothing else", async () => {
@@ -96,6 +96,7 @@ describe("antigravity (agy)", () => {
 
   it("surfaces agy's errors", async () => {
     await expect(runAdapter(antigravityAdapter(FAKE_AGY), "BLOCKED", 10_000)).rejects.toThrow("agy: quota exhausted until 18:00");
+    await expect(runAdapter(antigravityAdapter(FAKE_AGY), "WRITE", 10_000)).rejects.toThrow("agy gave no answer after being refused write_file");
   });
 
   it("reads models from agy models, skipping headers and bullets", () => {

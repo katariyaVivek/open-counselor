@@ -38,9 +38,12 @@ has no device-code sign-in the panel could relay:
 `sudo -iu counselor /home/counselor/.local/bin/agy`, then
 `sudo systemctl restart open-counselor-runner`. Its models (`agy models`) show
 up in the panel; models whose name already ends in an effort (`gemini-4-hydrogen-high`) get no separate effort, others get low, medium and high. Each turn runs
-`agy --mode default --output-format json [--model m] [--effort e] -p "<case>"`
-in an empty temp folder: in `default` mode anything that needs approval (file
-edits, commands) is refused in headless runs, so it can only answer. A case
+`agy --mode plan --output-format json [--model m] [--effort e] -p "<case>"`
+in an empty temp folder: `plan` mode reads files but needs approval for edits
+and commands, which a headless run refuses, so it can only answer. The runner
+logs what agy was refused (`antigravity: refused write_file, ...`). Runners
+before 0.4.3 passed `--mode default`, which agy doesn't have: it fell back to
+a mode that let the model write files in the temp folder. A case
 too long for one argument goes in `case.md` there. `agy -p` has no way to
 attach an image, so the prompt names the images by absolute path and lets the
 model open them, and `case.md`, with its file viewer: the one tool it may use.

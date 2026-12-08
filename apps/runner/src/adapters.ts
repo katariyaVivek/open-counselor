@@ -145,8 +145,10 @@ const CASE_FILE = "case.md";
 
 /**
  * Antigravity CLI (agy), Google's successor to Gemini CLI. Headless with -p;
- * --mode default means anything that needs approval (file edits, commands)
- * is refused, since nobody can approve it, so it can only answer. Print mode
+ * --mode plan lets it read but not edit files or run commands: anything that
+ * needs approval is refused, since nobody can approve it, so it can only
+ * answer. (There is no "default" mode: agy falls back to one that lets the
+ * model write files in its working directory without asking.) Print mode
  * has no way to attach an image: the model opens files with its own
  * file-viewing tool, so the prompt lets it read the turn's files (images, and
  * case.md for a long case) and nothing else.
@@ -158,7 +160,7 @@ export function antigravityAdapter(bin = "agy", model?: string, effort?: string)
     promptVia: "arg",
     args: (outFile, images = [], prompt = "") => [
       "--mode",
-      "default",
+      "plan",
       "--output-format",
       "json",
       ...(model ? ["--model", model] : []),
@@ -169,7 +171,7 @@ export function antigravityAdapter(bin = "agy", model?: string, effort?: string)
     parse: (stdout) => {
       const start = stdout.indexOf("{");
       if (start < 0) return stdout.trim();
-      let json: { response?: unknown; status?: unknown; error?: unknown };
+      let json: { response?: unknown; status?: unknown; error?: unknown; denied_actions?: unknown };
       try {
         json = JSON.parse(stdout.slice(start));
       } catch {
@@ -179,9 +181,20 @@ export function antigravityAdapter(bin = "agy", model?: string, effort?: string)
         const msg = typeof json.error === "string" ? json.error : JSON.stringify(json.error ?? json.status);
         throw new Error(`agy: ${msg.slice(0, 500)}`);
       }
-      return typeof json.response === "string" ? json.response.trim() : "";
+      const denied = deniedActions(json.denied_actions);
+      if (denied) console.warn(`antigravity: refused ${denied} (needs approval, which headless runs can't give)`);
+      const text = typeof json.response === "string" ? json.response.trim() : "";
+      if (!text && denied) throw new Error(`agy gave no answer after being refused ${denied}`);
+      return text;
     },
   };
+}
+
+/** "write_file, command" from agy's denied_actions, or "" when there are none. */
+function deniedActions(value: unknown): string {
+  if (!Array.isArray(value)) return "";
+  const names = value.map((a) => (a && typeof a === "object" && typeof (a as { action?: unknown }).action === "string" ? (a as { action: string }).action : "an action"));
+  return [...new Set(names)].join(", ").slice(0, 200);
 }
 
 /**

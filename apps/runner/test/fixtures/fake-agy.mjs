@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Behaves like the parts of Antigravity CLI (agy) the runner uses, for tests:
-//   agy --version | agy usage --json | agy models | agy --mode default --output-format json [--model m] [--effort e] -p "<prompt>"
+//   agy --version | agy usage --json | agy models | agy --mode plan --output-format json [--model m] [--effort e] -p "<prompt>"
 // FAKE_AGY_LOGGED_OUT=1 makes it answer like an unauthenticated install.
 import { existsSync, readFileSync } from "node:fs";
 
@@ -17,6 +17,7 @@ if (args[0] === "models") {
   process.exit(0);
 }
 const prompt = args.includes("-p") ? args[args.indexOf("-p") + 1] : "";
+if (prompt.includes("WRITE")) { console.log(JSON.stringify({ status: "SUCCESS", response: "", denied_actions: [{ action: "write_file", display_name: "Edit" }] })); process.exit(0); }
 if (prompt.includes("BLOCKED")) { console.log(JSON.stringify({ status: "ERROR", error: "quota exhausted until 18:00" })); process.exit(0); }
 // Like the real model: it reads only absolute paths the prompt names, and only if told it may use its file viewer.
 const mayRead = prompt.includes("The one tool you may use is your file viewer");
