@@ -1,4 +1,4 @@
-import { redact, type PackManifest, type TurnRecord } from "@open-counselor/core";
+import { formatBytes, redact, type PackManifest, type TurnRecord } from "@open-counselor/core";
 import { availableCounselors } from "../counselors/registry.js";
 import type { HubEnv } from "../env.js";
 import {
@@ -261,9 +261,12 @@ function manifestCard(m: PackManifest) {
       ${m.diff
         ? html`<li>Diff of ${m.diff.files.length} file(s): ${m.diff.files.map((f, i) => html`${i ? ", " : ""}<code>${f}</code>`)} <span class="small muted">${m.diff.chars} chars · sha256 ${m.diff.sha256.slice(0, 12)}</span></li>`
         : ""}
+      ${(m.media ?? []).map(
+        (i) => html`<li>Image <code>${i.name}</code> <span class="small muted">${i.mimeType} · ${formatBytes(i.bytes)} · sha256 ${i.sha256.slice(0, 12)}${i.source ? ` · from ${i.source}` : ""}</span>${i.caption ? html`<br><span class="small">${i.caption}</span>` : ""}</li>`,
+      )}
     </ul>
     ${m.notes ? html`<p class="small"><b>Left out:</b> ${m.notes}</p>` : ""}
-    <p class="small muted">The code itself isn't kept: only this list and checksums, so a copy can be verified later.</p>
+    <p class="small muted">The ${m.media?.length ? (m.excerpts.length || m.diff ? "code and images themselves aren't" : "images themselves aren't") : "code itself isn't"} kept: only this list and checksums, so a copy can be verified later.</p>
   </div>`;
 }
 
@@ -279,7 +282,7 @@ function followUpCard(f: FollowUpRecord) {
       </dl>
       ${f.redactions.length ? html`<p class="small muted">${f.redactions.length} likely secret(s) were redacted before this was shared or stored.</p>` : ""}
     </div>
-    ${f.manifest ? html`<p class="small muted">Code added this round:</p>${manifestCard(f.manifest)}` : ""}`;
+    ${f.manifest ? html`<p class="small muted">${f.manifest.media?.length ? "Shared" : "Code added"} this round:</p>${manifestCard(f.manifest)}` : ""}`;
 }
 
 async function sessionPage(env: HubEnv, sessionId: string, url: URL): Promise<Response> {
@@ -350,7 +353,7 @@ async function sessionPage(env: HubEnv, sessionId: string, url: URL): Promise<Re
           ? html`<p class="small muted">${extras.redactions.length} likely secret(s) were redacted before this case was shared or stored.</p>`
           : ""}
       </div>
-      ${summary.manifest ? html`<h2>Code shared with the council</h2>${manifestCard(summary.manifest)}` : ""}
+      ${summary.manifest ? html`<h2>${summary.manifest.media?.length ? (summary.manifest.excerpts.length || summary.manifest.diff ? "Code and images" : "Images") : "Code"} shared with the council</h2>${manifestCard(summary.manifest)}` : ""}
 
       <h2 id="outcome">Outcome</h2>
       ${ok ? html`<p class="ok-note">${ok}</p>` : ""}${err ? html`<p class="notice">${err}</p>` : ""}

@@ -14,6 +14,19 @@ export { CouncilSession } from "./session.js";
 
 const mcpHandler = createMcpHandler(createServer, { route: "/mcp" });
 
+/** The MCP SDK's limit on a request body; images sent inline as base64 count against it. */
+export const MCP_MAX_BODY = 4 * 1024 * 1024;
+
+/** A request over the SDK's limit, answered here so the seeker learns why and what to do instead. */
+function tooLarge(bytes: number): Response {
+  const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`;
+  const message =
+    `Request too large: ${mb(bytes)}; a call can be at most ${mb(MCP_MAX_BODY)}. Images sent inline as base64 ` +
+    "count against it: send big images as pack.media url (an https link the hub fetches), or crop them, scale them " +
+    "down or save them as JPEG or WebP.";
+  return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message } }, { status: 413 });
+}
+
 type Ctx = ExecutionContext & { props?: AgentProps; auth?: { clientId?: string } };
 
 /** /mcp, reached only with a valid token: an OAuth access token or a panel token. */
@@ -21,6 +34,8 @@ const api = {
   async fetch(request: Request, env: HubEnv, ctx: Ctx): Promise<Response> {
     if (ctx.props?.tokenId) ctx.waitUntil(touchSeekerToken(env.DB, ctx.props.tokenId).catch(() => {}));
     else if (ctx.auth?.clientId) ctx.waitUntil(touchConnectedApp(env.DB, ctx.auth.clientId).catch(() => {}));
+    const length = Number(request.headers.get("content-length") ?? 0);
+    if (request.method === "POST" && length > MCP_MAX_BODY) return tooLarge(length);
     // The MCP handler exposes ctx.props to tools via getMcpAuthContext().
     return mcpHandler(request, env, ctx);
   },

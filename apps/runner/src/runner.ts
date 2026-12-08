@@ -3,6 +3,7 @@ import {
   MODEL_SLUG,
   RUNNER_PROTOCOL_VERSION,
   messagesToPrompt,
+  type ChatImage,
   type CliInfo,
   type HubToRunner,
   type LoginMessage,
@@ -13,7 +14,7 @@ import { runAdapter, type Adapter } from "./adapters.js";
 import type { CliDriver } from "./clis.js";
 import { loadSecrets, scrub } from "./secrets.js";
 
-export const RUNNER_VERSION = "0.2.0";
+export const RUNNER_VERSION = "0.4.3";
 /** Re-check logins and model lists this often, and report changes. */
 const REFRESH_MS = 10 * 60_000;
 const PING_MS = 25_000;
@@ -57,7 +58,7 @@ export class Runner {
       maxConcurrency: number;
       log?: Log;
       /** Overridable for tests. */
-      run?: (adapter: Adapter, prompt: string, timeoutMs: number) => Promise<string>;
+      run?: (adapter: Adapter, prompt: string, timeoutMs: number, images?: ChatImage[]) => Promise<string>;
     },
   ) {}
 
@@ -269,7 +270,9 @@ export class Runner {
       if (turn.effort !== undefined && !EFFORT_NAME.test(turn.effort)) throw new Error("invalid reasoning effort");
       this.log(`turn ${turn.turnId.slice(0, 8)} -> ${turn.cli} ${label}`);
       const run = this.opts.run ?? runAdapter;
-      const text = await run(driver.adapter(turn.model, turn.effort), messagesToPrompt(turn.messages), turn.timeoutMs);
+      const images = turn.messages.flatMap((m) => m.images ?? []);
+      if (images.length) this.log(`turn ${turn.turnId.slice(0, 8)}: ${images.length} image(s) attached`);
+      const text = await run(driver.adapter(turn.model, turn.effort), messagesToPrompt(turn.messages), turn.timeoutMs, images);
       this.send({ type: "result", turnId: turn.turnId, ok: true, reply: { text: scrub(text, secrets), model: `${label} (${info.version})` } });
       this.log(`turn ${turn.turnId.slice(0, 8)} answered in ${Math.round((Date.now() - started) / 1000)}s`);
     } catch (err) {

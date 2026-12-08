@@ -1,5 +1,5 @@
 import type { ChatMessage, CliModel, Counselor, CounselorReply } from "@open-counselor/core";
-import { stripReasoning } from "@open-counselor/core";
+import { stripReasoning, toOpenAiMessages } from "@open-counselor/core";
 import type { ApiCredential, ApiProvider } from "../config-store.js";
 import { toGeminiRequest } from "./gemini.js";
 import { workersAiCounselor } from "./workers-ai.js";
@@ -215,7 +215,7 @@ export function apiCounselor(
         };
       }
 
-      const payload: Record<string, unknown> = { model: spec.model, messages };
+      const payload: Record<string, unknown> = { model: spec.model, messages: toOpenAiMessages(messages) };
       if (spec.effort) {
         if (spec.provider === "openrouter") payload.reasoning = { effort: spec.effort };
         else payload.reasoning_effort = spec.effort;

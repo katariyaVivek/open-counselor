@@ -17,6 +17,9 @@ export function mockCounselors(): Counselor[] {
       const title = /# Case: (.*)/.exec(user)?.[1] ?? "untitled";
       const files = [...user.matchAll(/<file path="([^"]+)" lines="(\d+)-/g)].map((m) => `${m[1]}:${m[2]}`);
       const cites = files.length ? ` I read ${files.length} shared file(s), see ${files[0]}.` : "";
+      const images = messages.flatMap((m) => m.images ?? []);
+      const looked = images.length ? ` I saw ${images.length} image(s): ${images.map((i) => i.name).join(", ")}.` : "";
+      const blind = user.includes("couldn't be shown to you") ? " I couldn't see the images." : "";
       // Follow-up rounds: say what was seen, so tests can check each counselor got the right context.
       const round = /(?:This is round|in round) (\d+)/.exec(messages[0]?.content ?? "")?.[1];
       const seen = round
@@ -27,8 +30,8 @@ export function mockCounselors(): Counselor[] {
           }`
         : "";
       const text = isSynthesis
-        ? `Synthesis by ${id} for "${title}": counselors weighed in. Bottom line: proceed carefully.${seen}`
-        : `${id} (${stance}) on "${title}": my advice is to ${stance === "cautious" ? "add tests first" : "ship it"}.${cites}${seen}`;
+        ? `Synthesis by ${id} for "${title}": counselors weighed in. Bottom line: proceed carefully.${looked}${seen}`
+        : `${id} (${stance}) on "${title}": my advice is to ${stance === "cautious" ? "add tests first" : "ship it"}.${cites}${looked}${blind}${seen}`;
       return { text, model: `mock/${id}`, usage: { inputTokens: user.length, outputTokens: text.length } };
     },
   });
@@ -40,7 +43,16 @@ export function mockCounselors(): Counselor[] {
       throw new Error("mock counselor failure");
     },
   };
-  return [make("mock-a", "cautious"), make("mock-b", "bold"), broken];
+  // A text-only model: refuses requests with images, like a provider would.
+  const textOnly = make("mock-blind", "cautious");
+  const blindModel: Counselor = {
+    ...textOnly,
+    async respond(messages, signal) {
+      if (messages.some((m) => m.images?.length)) throw new Error("400: this model does not support image input");
+      return textOnly.respond(messages, signal);
+    },
+  };
+  return [make("mock-a", "cautious"), make("mock-b", "bold"), broken, blindModel];
 }
 
 /**
@@ -75,4 +87,4 @@ function mockHearing(id: string, system: string, user: string): string | null {
 }
 
 /** Mock counselors that are only used when asked for by id. */
-export const HIDDEN_MOCKS = new Set(["mock-broken"]);
+export const HIDDEN_MOCKS = new Set(["mock-broken", "mock-blind"]);

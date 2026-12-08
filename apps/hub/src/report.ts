@@ -40,7 +40,9 @@ export const clip = (s: string, n: number) => {
 export function manifestLine(m: PackManifest): string {
   const files = m.excerpts.map((e) => `${e.path}:${e.startLine}-${e.endLine}`);
   if (m.diff) files.push(`diff of ${m.diff.files.length} file(s)`);
-  return `${files.join(", ") || "none"} (${m.totalChars} characters; content not stored)`;
+  const images = m.media?.length ? `${m.media.length} image(s): ${m.media.map((i) => i.name).join(", ")}` : "";
+  const code = files.length ? `${files.join(", ")} (${m.totalChars} characters)` : "";
+  return `${[code, images].filter(Boolean).join("; ") || "none"} (content not stored)`;
 }
 
 function outcomeLine(o: OutcomeRecord): string {
@@ -86,7 +88,7 @@ function followUpLines(f: FollowUpRecord): string[] {
   if (f.followUp.question) lines.push(`- Question: ${f.followUp.question}`);
   if (f.followUp.evidence) lines.push(`- Evidence: ${clip(f.followUp.evidence, 300)}`);
   if (f.followUp.notes) lines.push(`- Notes: ${clip(f.followUp.notes, 300)}`);
-  if (f.manifest) lines.push(`- Code: ${manifestLine(f.manifest)}`);
+  if (f.manifest) lines.push(`- ${f.manifest.media?.length ? "Shared" : "Code"}: ${manifestLine(f.manifest)}`);
   return lines;
 }
 
@@ -123,7 +125,7 @@ export async function report(sessionId: string, live: Live) {
     `Session ${sessionId}: ${status}${current > 1 ? `, round ${current} of ${MAX_ROUNDS}` : ""}${summary.lastEventDetail && status !== "running" ? ` (${summary.lastEventDetail})` : ""}`,
     `Case: ${summary.title} | mode: ${summary.mode} | council: ${summary.council.join(", ")}`,
   ];
-  if (summary.manifest) lines.push(`Shared code: ${manifestLine(summary.manifest)}`);
+  if (summary.manifest) lines.push(`Shared ${summary.manifest.media?.length ? "with the council" : "code"}: ${manifestLine(summary.manifest)}`);
   const latest = followUpOf(current);
   if (latest) lines.push("", `## Round ${current}`, ...followUpLines(latest));
   if (synthesis) lines.push("", `## ${current > 1 ? `Round ${current} synthesis` : "Synthesis"} (moderated by ${synthesis.counselorId})`, synthesis.content);

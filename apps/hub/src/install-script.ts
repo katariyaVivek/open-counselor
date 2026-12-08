@@ -3,6 +3,7 @@
  *
  *   curl -fsSL <hub>/install.sh | sudo OC_RUNNER_TOKEN=<token> bash   (new server)
  *   curl -fsSL <hub>/install.sh | sudo bash                           (update)
+ *   curl -fsSL <hub>/install.sh | sudo OC_ANTIGRAVITY=1 bash          (also install Antigravity CLI)
  *
  * Idempotent: safe to run again; keeps the token and CLI logins. Contains no
  * secrets: the token comes from the command line.
@@ -48,6 +49,14 @@ npm install -g @openai/codex@latest --no-fund --no-audit >/dev/null
 id counselor >/dev/null 2>&1 || useradd -m -s /bin/bash counselor
 mkdir -p /opt/open-counselor /etc/open-counselor
 
+# Antigravity CLI (agy) for the runner's user: on request, and kept up to date once installed.
+AGY=/home/counselor/.local/bin/agy
+if [ "\${OC_ANTIGRAVITY:-}" = 1 ] || [ -x "$AGY" ]; then
+  say "Installing Antigravity CLI for the runner's user"
+  sudo -iu counselor bash -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash' >/dev/null \
+    || echo "(Antigravity CLI install failed; the runner carries on without it)"
+fi
+
 say "Downloading the runner"
 curl -fsSLo /opt/open-counselor/open-counselor-runner.mjs.new "$HUB/runner.mjs"
 mv /opt/open-counselor/open-counselor-runner.mjs.new /opt/open-counselor/open-counselor-runner.mjs
@@ -84,5 +93,8 @@ say "Starting"
 sleep 6
 journalctl -u open-counselor-runner -n 8 --no-pager -o cat || true
 say "Done. In the panel, open Connections: sign in to ChatGPT there, then pick models under Council."
+if [ -x "$AGY" ]; then
+  echo "Antigravity: sign in once on this server with: sudo -iu counselor $AGY   then: sudo systemctl restart open-counselor-runner"
+fi
 `;
 }

@@ -1,4 +1,4 @@
-import { stripReasoning, type ChatMessage, type Counselor, type CounselorReply } from "@open-counselor/core";
+import { stripReasoning, toOpenAiMessages, type ChatMessage, type Counselor, type CounselorReply } from "@open-counselor/core";
 
 export const MAX_TOKENS = 6000;
 
@@ -30,7 +30,7 @@ export function workersAiCounselor(ai: Ai, model: string): Counselor {
     async respond(messages: ChatMessage[], signal: AbortSignal): Promise<CounselorReply> {
       // Reasoning models spend part of max_tokens thinking before they answer,
       // so the budget is generous; only tokens actually generated are billed.
-      const run = (ai as unknown as AiRunner).run(model, { messages, max_tokens: MAX_TOKENS });
+      const run = (ai as unknown as AiRunner).run(model, { messages: toOpenAiMessages(messages), max_tokens: MAX_TOKENS });
       const result = await abortable(run, signal);
       const text = stripReasoning(extractWorkersAiText(result));
       if (!text) {

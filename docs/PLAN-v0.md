@@ -93,7 +93,8 @@ up to a timeout, then the session continues without it and records that.
 | `workers-ai` | Hub | Free daily quota | M1, guarantees a council of at least one with zero setup |
 | `gemini-api` | Hub | Free tier with an AI Studio key (verify current quota) | M1 |
 | `codex-cli` | Runner | ChatGPT subscription | M3 |
-| `gemini-cli` | Runner | Google account / Gemini subscription | M3, but retired for consumer accounts on 2026-06-18 (replaced by the closed-source Antigravity CLI); use `gemini-api` instead |
+| `gemini-cli` | Runner | Google account / Gemini subscription | M3, but retired for consumer accounts on 2026-06-18 (replaced by the closed-source Antigravity CLI); use `antigravity` or `gemini-api` instead |
+| `antigravity` | Runner | Google account (AI Pro/Ultra) signed in to `agy` on the runner | Runner 0.4.0: headless `agy -p` in default mode; sign in over SSH |
 | `claude-cli` | Runner | Claude subscription | M4, after terms check |
 | Paid API keys (Anthropic, OpenAI, OpenRouter...) | Hub | Owner's credits | Later, same adapter interface |
 

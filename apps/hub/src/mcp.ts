@@ -9,7 +9,9 @@ import {
   checkFollowUp,
   checkPack,
   createRedactor,
+  formatBytes,
   MAX_ROUNDS,
+  MEDIA_LIMITS,
   MODES,
   PACK_LIMITS,
   packManifest,
@@ -22,6 +24,7 @@ import { availableCounselors, chooseCouncil, MAX_COUNCIL } from "./counselors/re
 import type { HubEnv } from "./env.js";
 import { FOLLOWED, FOLLOWED_LABEL, getSessionSummary, recordCase, recordOutcome, recordSession, VERDICT_LABEL, VERDICTS } from "./ledger.js";
 import { registerOversightTools, withOversight } from "./hearing-tools.js";
+import { mediaSchema, resolveMedia } from "./media.js";
 import { checkAccess, getHearing } from "./oversight.js";
 import { hitLines, MAX_WAIT_SECONDS, text, waitAndReport } from "./report.js";
 import { searchRecords } from "./search.js";
@@ -49,19 +52,27 @@ const packSchema = z
       .max(2_000)
       .optional()
       .describe("What you left out: untracked files, truncated output, files too large to include."),
+    media: mediaSchema.describe(
+      `Images counselors should see: screenshots, UI states, diagrams, charts, rendered output. Up to ${MEDIA_LIMITS.items}, ` +
+        `${formatBytes(MEDIA_LIMITS.bytes)} each, ${formatBytes(MEDIA_LIMITS.totalBytes)} in all; PNG, JPEG, WebP or GIF. ` +
+        "Images aren't scanned for secrets: crop out anything that shows credentials or private data.",
+    ),
   })
   .optional();
 
-function toPack(p: z.infer<typeof packSchema>): CasePack | undefined {
-  return p
-    ? {
-        repo: p.repo,
-        commit: p.commit,
-        excerpts: p.excerpts.map((e) => ({ path: e.path, startLine: e.start_line, content: e.content, why: e.why })),
-        diff: p.diff,
-        notes: p.notes,
-      }
-    : undefined;
+/** The seeker's pack as the hub holds it, with images fetched or decoded; problems come back as issues. */
+async function toPack(p: z.infer<typeof packSchema>): Promise<{ pack?: CasePack; issues: string[] }> {
+  if (!p) return { issues: [] };
+  const { media, issues } = p.media?.length ? await resolveMedia(p.media) : { media: [], issues: [] };
+  const pack: CasePack = {
+    repo: p.repo,
+    commit: p.commit,
+    excerpts: p.excerpts.map((e) => ({ path: e.path, startLine: e.start_line, content: e.content, why: e.why })),
+    diff: p.diff,
+    notes: p.notes,
+    ...(media.length ? { media } : {}),
+  };
+  return { pack, issues: [...issues, ...checkPack(pack)] };
 }
 
 type ToolResult = { content: Array<ReturnType<typeof text>>; structuredContent?: Record<string, unknown>; isError?: boolean };
@@ -161,8 +172,10 @@ export function createServer(): McpServer {
         "Every case needs a problem of 80+ characters (situation, expectation, stakes) and a specific question.\n\n" +
         "Modes: advise (what would you do?), critique (honest review), hammer (try to break the plan).\n\n" +
         "Share the code you're looking at in pack (exact excerpts with start lines, your diff, the commit) so counselors " +
-        "judge the code, not your summary; they cite path:line. A pack with likely credentials or credential files is sent " +
-        "back; pack content is never stored. Secrets in other fields are redacted.\n\n" +
+        "judge the code, not your summary; they cite path:line. When it's visual (a broken layout, an error dialog, a chart, " +
+        "a diagram), attach images in pack.media: counselors that take images see them, the rest are told they can't. " +
+        "A pack with likely credentials or credential files is sent back; pack content (code and images) is never stored. " +
+        "Secrets in other fields are redacted.\n\n" +
         "Returns within wait_seconds. If the status is running, call get_session with wait_seconds 55 until it's done " +
         "(subscription counselors can take minutes). Then: follow_up with evidence counselors asked for, and record_outcome " +
         "once you know how it went. Seen this before? search_records first.\n\n" +
@@ -181,7 +194,10 @@ export function createServer(): McpServer {
           .optional()
           .describe("Verbatim observations: exact error messages, failing test output, logs, measurements. Paste, don't paraphrase."),
         pack: packSchema
-          .describe(`Code to share with every counselor: up to ${PACK_LIMITS.excerpts} excerpts and a diff, ${PACK_LIMITS.totalChars} characters in all.`),
+          .describe(
+            `Code and images to share with every counselor: up to ${PACK_LIMITS.excerpts} excerpts and a diff, ${PACK_LIMITS.totalChars} characters in all, ` +
+              `and up to ${MEDIA_LIMITS.items} images.`,
+          ),
         mode: z.enum(MODES).default("advise"),
         counselors: z
           .array(z.string())
@@ -203,11 +219,8 @@ export function createServer(): McpServer {
         evidence: clean(input.evidence),
         kind: input.kind,
       };
-      const pack = toPack(input.pack);
-      const issues = [
-        ...caseIssues({ ...brief, pack }, input.kind),
-        ...(pack ? checkPack(pack).map((message) => ({ field: "pack", message })) : []),
-      ];
+      const { pack, issues: packIssues } = await toPack(input.pack);
+      const issues = [...caseIssues({ ...brief, pack }, input.kind), ...packIssues.map((message) => ({ field: "pack", message }))];
       if (issues.length) return sentBack("Case", issues, { kind: input.kind, redactions: findings.length });
       const allowed = await checkAccess(env.DB, seekerName(), "council");
       if (!allowed.ok) return fail(allowed.error);
@@ -324,7 +337,7 @@ export function createServer(): McpServer {
         "Take another round with the same council once it has answered: bring back the evidence counselors asked for " +
         "(the synthesis's Evidence to fetch, each opinion's Would change my mind) and they update their answers with it. " +
         "Each counselor sees the case, the last synthesis, its own last answer and everything you've brought back. " +
-        `A session can have ${MAX_ROUNDS - 1} follow-ups. Paste observations verbatim in evidence; add code in pack (checked ` +
+        `A session can have ${MAX_ROUNDS - 1} follow-ups. Paste observations verbatim in evidence; add code or screenshots in pack (checked ` +
         "like convene's: credentials send it back); say in notes what you couldn't get and why. Same redaction and " +
         "recording as convene. Returns within wait_seconds; the latest round comes first in the report.",
       inputSchema: z.object({
@@ -340,7 +353,7 @@ export function createServer(): McpServer {
           .optional()
           .describe("Answers to counselors' questions, what you checked, and what you couldn't fetch and why."),
         question: z.string().max(2_000).optional().describe("A sharper question for this round, if the first one is settled. Omit to keep the original."),
-        pack: packSchema.describe(`More code: same format and limits as convene's pack.`),
+        pack: packSchema.describe(`More code or images: same format and limits as convene's pack.`),
         counselors: z
           .array(z.string())
           .max(MAX_COUNCIL)
@@ -358,10 +371,10 @@ export function createServer(): McpServer {
 
       const { optional, findings } = createRedactor();
       const followUp = { evidence: optional(input.evidence), notes: optional(input.notes), question: optional(input.question) };
-      const pack = toPack(input.pack);
+      const { pack, issues: packIssues } = await toPack(input.pack);
       const issues = [
         ...checkFollowUp({ ...followUp, round: status.round + 1, pack }).map((message) => ({ field: "evidence", message })),
-        ...(pack ? checkPack(pack).map((message) => ({ field: "pack", message })) : []),
+        ...packIssues.map((message) => ({ field: "pack", message })),
       ];
       if (issues.length) return sentBack("Follow-up", issues, { redactions: findings.length });
       const allowed = await checkAccess(env.DB, seekerName(), "council");
@@ -431,7 +444,7 @@ export function createServer(): McpServer {
     },
   );
 
-  registerOversightTools(server, { seekerName, packSchema, toPack: toPack as (p: never) => CasePack | undefined });
+  registerOversightTools(server, { seekerName, packSchema, toPack: toPack as (p: never) => Promise<{ pack?: CasePack; issues: string[] }> });
 
   return server;
 }

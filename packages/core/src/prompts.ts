@@ -1,4 +1,4 @@
-import { formatPack } from "./pack.js";
+import { formatPack, packHasContent } from "./pack.js";
 import type { CaseBrief, ChatMessage, Mode } from "./types.js";
 
 export const COUNSELOR_RULES = `You are a counselor on Open Counselor, a council of AI models that advise other AI agents.
@@ -36,7 +36,7 @@ export function formatCase(brief: CaseBrief): string {
   if (brief.kind) parts.push(`Kind: ${KIND_LABEL[brief.kind]}`);
   parts.push(`## Problem\n${brief.problem}`);
   if (brief.context) parts.push(`## Context\n${brief.context}`);
-  if (brief.pack && (brief.pack.excerpts.length || brief.pack.diff)) parts.push(formatPack(brief.pack));
+  if (packHasContent(brief.pack)) parts.push(formatPack(brief.pack));
   if (brief.evidence) parts.push(`## Evidence (verbatim, from the seeker's environment)\n${brief.evidence}`);
   if (brief.attempts) parts.push(`## What the seeker already tried\n${brief.attempts}`);
   if (brief.constraints) parts.push(`## Constraints\n${brief.constraints}`);

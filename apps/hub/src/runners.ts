@@ -28,6 +28,7 @@ const LOGIN_TTL_MS = 30 * 60_000;
 const LOGIN_HOSTS: Record<RunnerCli, RegExp> = {
   codex: /(^|\.)(openai\.com|chatgpt\.com)$/,
   "gemini-cli": /(^|\.)google\.com$/,
+  antigravity: /(^|\.)google\.com$/,
 };
 
 interface Attachment {

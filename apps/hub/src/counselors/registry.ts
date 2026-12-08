@@ -29,7 +29,7 @@ export interface CounselorStatus {
   reason?: string;
 }
 
-export const CLI_NAMES: Record<RunnerCli, string> = { codex: "ChatGPT (Codex)", "gemini-cli": "Gemini CLI" };
+export const CLI_NAMES: Record<RunnerCli, string> = { codex: "ChatGPT (Codex)", "gemini-cli": "Gemini CLI", antigravity: "Antigravity (Google)" };
 
 export function labelFor(c: Pick<CounselorConfig, "modelName" | "effort">): string {
   return `${c.modelName}${c.effort ? ` · ${c.effort}` : ""}`;

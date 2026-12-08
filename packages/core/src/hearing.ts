@@ -1,4 +1,4 @@
-import { formatPack, type CasePack } from "./pack.js";
+import { formatPack, packHasContent, type CasePack } from "./pack.js";
 import type { ChatMessage } from "./types.js";
 
 /**
@@ -132,7 +132,7 @@ function formatTestimony(t: Testimony, asked: HearingQuestion[]): string {
     parts.push(`### ${q.id} [${a.disposition}]\n${fence(a.answer)}${a.evidence ? `\nEvidence offered:\n${fence(a.evidence)}` : ""}`);
   }
   if (t.statement) parts.push(`### Statement\n${fence(t.statement)}`);
-  if (t.pack && (t.pack.excerpts.length || t.pack.diff)) parts.push(formatPack(t.pack).replace(/^## .*/, "### Documents produced"));
+  if (packHasContent(t.pack)) parts.push(formatPack(t.pack).replace(/^## .*/, "### Documents produced"));
   if (t.rest) parts.push("(The witness rests: this is its last testimony.)");
   return `<testimony>\n${parts.join("\n\n")}\n</testimony>`;
 }
@@ -145,7 +145,7 @@ export function formatHearing(brief: HearingBrief, rounds: HearingRound[]): stri
     `## Scope\n${brief.scope}`,
     `## Opening statement (witness-supplied)\n<witness>\n${fence(brief.opening)}\n</witness>`,
   ];
-  if (brief.pack && (brief.pack.excerpts.length || brief.pack.diff)) parts.push(formatPack(brief.pack));
+  if (packHasContent(brief.pack)) parts.push(formatPack(brief.pack));
   for (const r of rounds) {
     if (r.testimony) {
       const asked = rounds.find((x) => x.round === r.round - 1)?.questions ?? [];

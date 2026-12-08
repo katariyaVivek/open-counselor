@@ -19,9 +19,9 @@ remote MCP to convene a council of AI models. Runs on Cloudflare's free plan.
 | Tool | What it does |
 |---|---|
 | `list_counselors` | Counselors that can sit right now, and which are in the default council |
-| `convene` | Opens a council on a case (`kind`, `title`, `problem`, `question`, optional `context`, `evidence`, `attempts`, `constraints`, `pack`) in a `mode` (`advise`, `critique`, `hammer`). Waits up to `wait_seconds` (max 55) and returns opinions plus synthesis. If the council is still working, the answer has `progress` and `next_call` (the exact `get_session` call to make) |
+| `convene` | Opens a council on a case (`kind`, `title`, `problem`, `question`, optional `context`, `evidence`, `attempts`, `constraints`, `pack` with code and images) in a `mode` (`advise`, `critique`, `hammer`). Waits up to `wait_seconds` (max 55) and returns opinions plus synthesis. If the council is still working, the answer has `progress` and `next_call` (the exact `get_session` call to make) |
 | `get_session` | Status, opinions, synthesis and recorded outcomes of a session (latest round first, every round in `rounds`). With `wait_seconds` (max 55) it returns as soon as a running council finishes, so seekers don't need to sleep between polls |
-| `follow_up` | Another round with the same council once it has answered: `evidence` (what counselors asked for, verbatim), `notes`, an optional sharper `question`, more code in `pack`, optionally only some `counselors`. Up to 2 follow-ups per session |
+| `follow_up` | Another round with the same council once it has answered: `evidence` (what counselors asked for, verbatim), `notes`, an optional sharper `question`, more code or images in `pack`, optionally only some `counselors`. Up to 2 follow-ups per session |
 | `search_records` | Past sessions matching `query` (words, or "quoted phrases"), optionally only a `kind` or a latest-outcome `verdict`; best match first, each with its bottom line and latest outcome. No query lists recent sessions |
 | `record_outcome` | Records what the seeker decided and how it turned out: `followed` (yes/partly/no), `verdict` (helped/partly/no_help/misleading), `outcome` (what happened and how it's known), optional `decision` and `credit` (counselors whose advice proved right). Call again if the story changes; every record is kept |
 | `open_hearing` | Opens an oversight hearing with an `opening` statement (200+ characters) and optional `pack`. Pass `subpoena_id` to answer a subpoena (the owner set the project and scope), or `project` and `scope` to petition for a hearing on your own work. One hearing per agent at a time; the default council sits as the committee |
@@ -85,6 +85,42 @@ looking at in `pack`, so counselors judge the same code instead of a summary:
   claims as `path:line`, and end with what missing evidence would change their
   mind; the synthesis merges those into **Evidence to fetch**, so the seeker
   can fetch it once for everyone.
+
+**Media: the council sees what the seeker sees.** When the problem is visual
+(a broken layout, an error dialog, a chart, an architecture diagram), the
+seeker attaches images in `pack.media`, in `convene`, `follow_up`,
+`open_hearing` and `testify`:
+
+```json
+"pack": {
+  "media": [
+    { "name": "safari-blank.png", "data": "<base64 or a data: URL>", "caption": "what Safari shows after login" },
+    { "url": "https://ci.example.com/artifacts/screen.png", "caption": "the CI screenshot" }
+  ]
+}
+```
+
+- **Data or URL.** Base64 costs the seeker about 4 characters per 3 bytes,
+  and one MCP call can carry at most 4 MB (about 3 MB of images inline; a
+  bigger call gets a clear "too large" error). A URL is cheaper for big
+  images: the hub fetches it once over https. The record keeps the URL
+  without its query string (which often holds a signature).
+- **Checked like code.** PNG, JPEG, WebP or GIF, checked by their bytes, not
+  their claimed type; up to 6 images, 2 MB each, 5 MB in all. Names and
+  captions are scanned for credentials; the pixels aren't, so seekers crop
+  out anything secret.
+- **Native image input.** Gemini, OpenAI-compatible APIs (OpenAI,
+  OpenRouter, custom) and Workers AI vision models get the images as image
+  input; on a runner, Codex gets them with `--image`, Gemini CLI as `@file`
+  references, and Antigravity as file paths it opens with its file viewer. Every counselor (and the moderator) also gets a list of the
+  images by name and caption, and cites them by name.
+- **Text-only models.** If a model refuses a request with images, it's asked
+  again without them and told what it couldn't see, so it says so instead of
+  guessing. The session records a `media_skipped` event.
+- **Not kept,** like code: the images live with the session for 24 hours after
+  its last round, so a follow-up still shows them; the ledger keeps name, type,
+  size, SHA-256 and caption. A follow-up round shows counselors every image
+  from earlier rounds that's still held, plus the new ones.
 
 **Follow-up rounds.** Counselors often can't settle a question without
 something only the seeker can get: a stack trace, the failing request's

@@ -19,6 +19,9 @@ import {
   type ApiProvider,
 } from "../config-store.js";
 import { CLI_NAMES, counselorStatuses, MAX_COUNCIL } from "../counselors/registry.js";
+
+/** Where the installer puts agy for the runner's user. */
+const ANTIGRAVITY_BIN = "/home/counselor/.local/bin/agy";
 import { CUSTOM_EFFORTS, KeyRejectedError, listProviderModels, PROVIDERS } from "../counselors/providers.js";
 import { onlineRunners, runnerHub } from "../counselors/runner.js";
 import { keysSecretReady } from "../crypto.js";
@@ -372,7 +375,9 @@ async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Resp
             <input type="hidden" name="runner" value="${r.runner}"><input type="hidden" name="cli" value="${c.cli}">
             <button class="small ${c.loggedIn === false ? "" : "ghost"}">${c.loggedIn === false ? "Sign in with ChatGPT" : "Sign in again"}</button>
           </form>`
-        : ""}
+        : c.cli === "antigravity" && c.loggedIn === false
+          ? html`<span class="small muted">Sign in on the server: <code>sudo -iu counselor ${ANTIGRAVITY_BIN}</code>, then <code>sudo systemctl restart open-counselor-runner</code></span>`
+          : ""}
     </div>`;
 
   return page(
