@@ -3,14 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { messagesToPrompt } from "@open-counselor/core";
 import { describe, expect, it } from "vitest";
-import { childEnv, codexAdapter, detectVersion, geminiCliAdapter, runAdapter } from "../src/adapters.js";
+import { antigravityAdapter, childEnv, codexAdapter, detectVersion, geminiCliAdapter, MAX_PROMPT_ARG_BYTES, runAdapter } from "../src/adapters.js";
 import { loadConfig, runnerSocketUrl } from "../src/config.js";
-import { codexDriver, parseDeviceLogin, readCodexModels } from "../src/clis.js";
+import { antigravityDriver, codexDriver, parseAgyModels, parseDeviceLogin, readCodexModels } from "../src/clis.js";
 import { Runner } from "../src/runner.js";
 import { loadSecrets, scrub } from "../src/secrets.js";
 
 const FAKE_CODEX = join(import.meta.dirname, "fixtures/fake-codex.mjs");
 const FAKE_GEMINI = join(import.meta.dirname, "fixtures/fake-gemini.mjs");
+const FAKE_AGY = join(import.meta.dirname, "fixtures/fake-agy.mjs");
 const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const GIF_1PX = "R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
 
@@ -71,6 +72,49 @@ describe("CLI adapters", () => {
   });
 });
 
+describe("antigravity (agy)", () => {
+  it("runs agy headless in default mode with the model, effort and prompt, and reads its JSON answer", async () => {
+    const text = await runAdapter(antigravityAdapter(FAKE_AGY, "gemini-4-flash", "high"), "the case", 10_000);
+    expect(text).toMatch(/^agy answer \(mode=default, format=json, model=gemini-4-flash, effort=high, prompt \d+ chars\)$/);
+  });
+
+  it("hands images over as @ references to files in the working directory", async () => {
+    const png = { name: "shot.png", mimeType: "image/png", data: PNG_1PX };
+    expect(await runAdapter(antigravityAdapter(FAKE_AGY), "the case", 10_000, [png])).toContain("images @image-1.png:ok");
+  });
+
+  it("puts a prompt too long for one argument in case.md and asks agy to read it", async () => {
+    const big = "x".repeat(MAX_PROMPT_ARG_BYTES + 10);
+    const text = await runAdapter(antigravityAdapter(FAKE_AGY), big, 10_000);
+    expect(text).toContain(`read case.md (${big.length} chars)`);
+  });
+
+  it("surfaces agy's errors", async () => {
+    await expect(runAdapter(antigravityAdapter(FAKE_AGY), "BLOCKED", 10_000)).rejects.toThrow("agy: quota exhausted until 18:00");
+  });
+
+  it("reads models from agy models, skipping headers and bullets", () => {
+    expect(parseAgyModels("\x1b[1mAvailable models\x1b[0m\n  gemini-4-hydrogen-high   Gemini 4 Hydrogen (High)\n  • gemini-4-flash   Gemini 4 Flash\n  claude-sonnet-5-5 (Claude Sonnet 5.5)\n")).toEqual([
+      { slug: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)", efforts: ["low", "medium", "high"] },
+      { slug: "gemini-4-flash", name: "Gemini 4 Flash", efforts: ["low", "medium", "high"] },
+      { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", efforts: ["low", "medium", "high"] },
+    ]);
+  });
+
+  it("reports version, sign-in and models, or not signed in", async () => {
+    const info = await antigravityDriver(FAKE_AGY).inspect();
+    expect(info).toMatchObject({ cli: "antigravity", version: "agy 1.6.0-fake", loggedIn: true });
+    expect(info!.models.map((m) => m.slug)).toEqual(["gemini-4-hydrogen-high", "gemini-4-flash", "claude-sonnet-5-5"]);
+    process.env.FAKE_AGY_LOGGED_OUT = "1";
+    try {
+      expect(await antigravityDriver(FAKE_AGY).inspect()).toMatchObject({ loggedIn: false, models: [] });
+    } finally {
+      delete process.env.FAKE_AGY_LOGGED_OUT;
+    }
+    expect(await antigravityDriver("/nonexistent/agy").inspect()).toBeNull();
+  });
+});
+
 describe("credential scrubbing", () => {
   it("removes CLI login values and the runner token from answers", async () => {
     const home = await mkdtemp(join(tmpdir(), "oc-home-"));
@@ -107,7 +151,7 @@ describe("config", () => {
   it("validates required settings and builds the socket url", () => {
     expect(() => loadConfig({})).toThrow(/OC_HUB_URL/);
     const c = loadConfig({ OC_HUB_URL: "https://hub.example.workers.dev/", OC_RUNNER_TOKEN: "0123456789abcdef0123" });
-    expect(c.clis).toEqual(["codex", "gemini-cli"]);
+    expect(c.clis).toEqual(["codex", "gemini-cli", "antigravity"]);
     expect(c.maxConcurrency).toBe(3);
     expect(runnerSocketUrl(c.hubUrl)).toBe("wss://hub.example.workers.dev/runner");
   });

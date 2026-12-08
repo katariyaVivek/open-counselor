@@ -80,6 +80,27 @@ describe("runners and the council", () => {
     r.ws.close(1000, "done");
   });
 
+  it("offers Antigravity models from a runner, and says how to sign in on the server when it isn't", async () => {
+    const p = await panel();
+    const agy = { cli: "antigravity", version: "agy 1.6.0", loggedIn: true, models: [{ slug: "gemini-4-flash", name: "Gemini 4 Flash", efforts: ["low", "medium", "high"] }] };
+    const r = await connectRunner(TEST_RUNNER_TOKEN, { clis: [agy] });
+    await r.welcome;
+    expect(await (await p.get("/panel/connections")).text()).toContain("Antigravity (Google)");
+    expect(flashOf(await p.post("/panel/council/add", { source: "cli:antigravity", model: "gemini-4-flash", effort: "high", in_default: "0" }))).toContain("gemini-4-flash-high");
+    const client = await mcp();
+    const res = await client.callTool({ name: "convene", arguments: { ...kase, counselors: ["gemini-4-flash-high", "mock-a"], wait_seconds: 20 } });
+    expect((res.structuredContent as Structured).opinions.find((o) => o.counselor === "gemini-4-flash-high")?.kind).toBe("opinion");
+    expect(r.turns[0]).toMatchObject({ cli: "antigravity", model: "gemini-4-flash", effort: "high" });
+    r.ws.close(1000, "done");
+
+    const out = await connectRunner(TEST_RUNNER_TOKEN, { clis: [{ ...agy, loggedIn: false, models: [] }] });
+    await out.welcome;
+    const page = await (await p.get("/panel/connections")).text();
+    expect(page).toContain("not signed in");
+    expect(page).toContain("sudo -iu counselor ~/.local/bin/agy");
+    out.ws.close(1000, "done");
+  });
+
   it("explains why the default council can't sit when the server is offline", async () => {
     const p = await panel();
     const r = await connectRunner(TEST_RUNNER_TOKEN);

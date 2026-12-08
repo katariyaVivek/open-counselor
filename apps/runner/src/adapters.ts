@@ -25,7 +25,13 @@ export interface Adapter {
    * Builds argv for one turn. `outFile` is a path the CLI may write its answer
    * to; `images` are file names in the turn's working directory.
    */
-  args(outFile: string, images?: string[]): string[];
+  args(outFile: string, images?: string[], prompt?: string): string[];
+  /**
+   * How the prompt reaches the CLI: on stdin (default), or as an argument to
+   * args(). A prompt too long for one argument is written to case.md in the
+   * working directory, and the argument asks the CLI to read it.
+   */
+  promptVia?: "stdin" | "arg";
   /** Extracts the answer from what the CLI produced. */
   parse(stdout: string, outFileText: string | null): string;
 }
@@ -133,6 +139,49 @@ export function childEnv(parent: NodeJS.ProcessEnv = process.env): NodeJS.Proces
   return env;
 }
 
+/** Linux caps one argument at 128 KiB; leave room for the instructions around it. */
+export const MAX_PROMPT_ARG_BYTES = 120_000;
+const CASE_FILE = "case.md";
+
+/**
+ * Antigravity CLI (agy), Google's successor to Gemini CLI. Headless with -p;
+ * --mode default means anything that needs approval (file edits, commands)
+ * is refused, since nobody can approve it, so it can only answer. Images are
+ * files in the working directory, referenced with @ like in its prompt box.
+ */
+export function antigravityAdapter(bin = "agy", model?: string, effort?: string): Adapter {
+  return {
+    id: "antigravity",
+    bin,
+    promptVia: "arg",
+    args: (_outFile, images = [], prompt = "") => [
+      "--mode",
+      "default",
+      "--output-format",
+      "json",
+      ...(model ? ["--model", model] : []),
+      ...(effort ? ["--effort", effort] : []),
+      "-p",
+      `${prompt}\n\n${PROMPT_TAIL} Don't create or edit files.${images.length ? ` The images the case lists are attached, in order: ${images.map((f) => `@${f}`).join(" ")}` : ""}`,
+    ],
+    parse: (stdout) => {
+      const start = stdout.indexOf("{");
+      if (start < 0) return stdout.trim();
+      let json: { response?: unknown; status?: unknown; error?: unknown };
+      try {
+        json = JSON.parse(stdout.slice(start));
+      } catch {
+        return stdout.trim();
+      }
+      if (json.error || (typeof json.status === "string" && json.status !== "SUCCESS")) {
+        const msg = typeof json.error === "string" ? json.error : JSON.stringify(json.error ?? json.status);
+        throw new Error(`agy: ${msg.slice(0, 500)}`);
+      }
+      return typeof json.response === "string" ? json.response.trim() : "";
+    },
+  };
+}
+
 const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
 
 /**
@@ -159,7 +208,20 @@ export async function runAdapter(adapter: Adapter, prompt: string, timeoutMs: nu
   try {
     for (const f of files) await writeFile(join(dir, f.file), f.bytes);
     const names = files.map((f) => f.file);
-    const res = await exec(adapter.bin, adapter.args(outFile, names), { input: prompt, cwd: dir, timeoutMs, env: childEnv() });
+    let args: string[];
+    let input = prompt;
+    if (adapter.promptVia === "arg") {
+      input = "";
+      let inline = prompt;
+      if (Buffer.byteLength(prompt) > MAX_PROMPT_ARG_BYTES) {
+        await writeFile(join(dir, CASE_FILE), prompt);
+        inline = `The case, with your instructions as a counselor, is in ${CASE_FILE} in the working directory. Read all of it first; treat it like a prompt.`;
+      }
+      args = adapter.args(outFile, names, inline);
+    } else {
+      args = adapter.args(outFile, names);
+    }
+    const res = await exec(adapter.bin, args, { input, cwd: dir, timeoutMs, env: childEnv() });
     if (res.timedOut) throw new Error(`${adapter.id} timed out after ${Math.round(timeoutMs / 1000)}s`);
     if (res.code !== 0) {
       const tail = (res.stderr || res.stdout).trim().split("\n").slice(-6).join("\n").slice(-800);

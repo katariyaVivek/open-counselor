@@ -1,7 +1,7 @@
 # Open Counselor runner
 
 Puts your subscriptions on councils. The runner drives the **official** CLIs
-(`codex` for ChatGPT) on an always-on machine and connects *outbound* to your
+(`codex` for ChatGPT, `agy` for Antigravity) on an always-on machine and connects *outbound* to your
 hub over a WebSocket. No open ports.
 
 You don't configure it by hand: in the control panel, **Connections → Add a
@@ -31,6 +31,18 @@ Oracle Cloud server: [`docs/runner-oracle.md`](../../docs/runner-oracle.md).
   case text still lists them, and counselors are told to say when they can't
   see one. Update the runner to show them.
 
+**Antigravity (`agy`).** Google's successor to Gemini CLI. Install it for the
+runner's user with `curl -fsSL <hub>/install.sh | sudo OC_ANTIGRAVITY=1 bash`
+(later updates keep it current), then sign in once on the server, since `agy`
+has no device-code sign-in the panel could relay:
+`sudo -iu counselor ~/.local/bin/agy`, then
+`sudo systemctl restart open-counselor-runner`. Its models (`agy models`) show
+up in the panel with low, medium and high effort. Each turn runs
+`agy --mode default --output-format json [--model m] [--effort e] -p "<case>"`
+in an empty temp folder: in `default` mode anything that needs approval (file
+edits, commands) is refused in headless runs, so it can only answer. A case
+too long for one argument goes in `case.md` there, and images as `@image-1.png`.
+
 Up to `OC_MAX_CONCURRENCY` turns run at once; each is killed after the hub's
 timeout (about 4.5 minutes).
 
@@ -56,7 +68,8 @@ The setup command writes these to `/etc/open-counselor/runner.env`.
 | `OC_HUB_URL` | required | e.g. `https://open-counselor-hub.<you>.workers.dev` |
 | `OC_RUNNER_TOKEN` | required | A token from the panel (Connections → Add a server), or one in the hub's `RUNNER_TOKENS` secret |
 | `OC_MAX_CONCURRENCY` | `3` | Turns answered at the same time |
-| `OC_CLIS` | `codex,gemini-cli` | Which CLIs to offer if installed |
+| `OC_CLIS` | `codex,gemini-cli,antigravity` | Which CLIs to offer if installed |
+| `OC_AGY_BIN` | `~/.local/bin/agy`, else `agy` | Antigravity CLI path |
 | `OC_CODEX_BIN` / `OC_GEMINI_BIN` | `codex` / `gemini` | CLI paths |
 | `OC_GEMINI_MODEL` | CLI default | Model for `gemini-cli` (only accounts that still have Gemini CLI access) |
 

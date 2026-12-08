@@ -3,7 +3,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CliInfo, CliModel, LoginState, RunnerCli } from "@open-counselor/core";
-import { childEnv, codexAdapter, detectVersion, exec, geminiCliAdapter, type Adapter } from "./adapters.js";
+import { MODEL_SLUG } from "@open-counselor/core";
+import { antigravityAdapter, childEnv, codexAdapter, detectVersion, exec, geminiCliAdapter, type Adapter } from "./adapters.js";
 
 export interface LoginUpdate {
   state: LoginState;
@@ -165,6 +166,61 @@ export function geminiCliDriver(bin = "gemini", model?: string): CliDriver {
       if (!version) return null;
       const models: CliModel[] = model ? [{ slug: model, name: model, efforts: [] }] : [];
       return { cli: "gemini-cli", version, loggedIn: null, models };
+    },
+  };
+}
+
+/** Efforts offered for Antigravity models; `agy models` doesn't say which each supports. */
+export const ANTIGRAVITY_EFFORTS = ["low", "medium", "high"];
+
+/**
+ * Reads `agy models`: one model per line, its slug first and a label after
+ * it. Headers, bullets and colours are skipped.
+ */
+export function parseAgyModels(output: string): CliModel[] {
+  const models: CliModel[] = [];
+  for (const raw of output.replace(ANSI, "").split("\n")) {
+    const line = raw.replace(/^[\s*•●○◦>-]+/, "").trim();
+    const m = /^([a-z0-9][a-z0-9._:/-]*[a-z0-9])(?:\s+(.*))?$/i.exec(line);
+    if (!m || !/[-.]/.test(m[1]) || !/[a-z]/i.test(m[1]) || !MODEL_SLUG.test(m[1])) continue;
+    if (models.some((x) => x.slug === m[1])) continue;
+    let label = (m[2] ?? "").replace(/^[-–—:|]\s*/, "").trim();
+    if (/^\(.*\)$/.test(label)) label = label.slice(1, -1).trim();
+    models.push({ slug: m[1], name: label || m[1], efforts: ANTIGRAVITY_EFFORTS });
+  }
+  return models;
+}
+
+/** Antigravity CLI. Sign-in happens on the server (agy's own login); the panel shows how. */
+export function antigravityDriver(bin = "agy"): CliDriver {
+  const run = (args: string[]) => exec(bin, args, { input: "", cwd: tmpdir(), timeoutMs: 30_000, env: childEnv() });
+  return {
+    cli: "antigravity",
+    bin,
+    adapter: (model, effort) => antigravityAdapter(bin, model, effort),
+    async inspect() {
+      const version = await detectVersion(bin);
+      if (!version) return null;
+      let loggedIn: boolean | null = null;
+      let models: CliModel[] = [];
+      try {
+        const usage = await run(["usage", "--json"]);
+        const out = `${usage.stdout}\n${usage.stderr}`;
+        if (usage.code === 0) loggedIn = true;
+        else if (/auth|sign.?in|log.?in/i.test(out)) loggedIn = false;
+      } catch {
+        // leave unknown
+      }
+      if (loggedIn !== false) {
+        try {
+          const res = await run(["models"]);
+          if (res.code === 0) models = parseAgyModels(res.stdout);
+          else if (/auth|sign.?in|log.?in/i.test(res.stderr + res.stdout)) loggedIn = false;
+        } catch {
+          // no models
+        }
+      }
+      return { cli: "antigravity", version, loggedIn, models };
     },
   };
 }

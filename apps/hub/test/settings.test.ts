@@ -184,6 +184,8 @@ describe("servers", () => {
     expect(res.status).toBe(200);
     expect(script).toContain('HUB="https://hub.test"');
     expect(script).toContain("npm install -g @openai/codex@latest");
+    expect(script).toContain('if [ "${OC_ANTIGRAVITY:-}" = 1 ] || [ -x "$AGY" ]; then');
+    expect(script).toContain("sudo -iu counselor bash -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'");
     expect(script).not.toMatch(/ocr_[0-9a-f]{10}/);
   });
 

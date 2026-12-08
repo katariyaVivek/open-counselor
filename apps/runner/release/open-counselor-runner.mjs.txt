@@ -4,12 +4,6 @@ import { mkdtemp as mkdtemp2, readFile as readFile2, rm as rm2 } from "node:fs/p
 import { homedir, tmpdir as tmpdir2 } from "node:os";
 import { join as join2 } from "node:path";
 
-// src/adapters.ts
-import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
 // ../../packages/core/src/redact.ts
 var SECRET_NAME = "(?:\\b|_)(?:api[_-]?key|secret(?:[_-]?access[_-]?key)?|token|password|passwd|access[_-]?key|client[_-]?secret)";
 var ASSIGNED_SECRET = new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*["']?)([^\\s"'\`,;]{8,})`, "gi");
@@ -61,6 +55,10 @@ var CASE_REQUIREMENTS = {
 };
 
 // src/adapters.ts
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 var PROMPT_TAIL = "Answer the case above as a counselor, following the instructions. Do not run tools.";
 function codexAdapter(bin = "codex", model, effort, id = "codex") {
   return {
@@ -150,6 +148,42 @@ function childEnv(parent = process.env) {
   env.TERM = "dumb";
   return env;
 }
+var MAX_PROMPT_ARG_BYTES = 12e4;
+var CASE_FILE = "case.md";
+function antigravityAdapter(bin = "agy", model, effort) {
+  return {
+    id: "antigravity",
+    bin,
+    promptVia: "arg",
+    args: (_outFile, images = [], prompt = "") => [
+      "--mode",
+      "default",
+      "--output-format",
+      "json",
+      ...model ? ["--model", model] : [],
+      ...effort ? ["--effort", effort] : [],
+      "-p",
+      `${prompt}
+
+${PROMPT_TAIL} Don't create or edit files.${images.length ? ` The images the case lists are attached, in order: ${images.map((f) => `@${f}`).join(" ")}` : ""}`
+    ],
+    parse: (stdout) => {
+      const start = stdout.indexOf("{");
+      if (start < 0) return stdout.trim();
+      let json;
+      try {
+        json = JSON.parse(stdout.slice(start));
+      } catch {
+        return stdout.trim();
+      }
+      if (json.error || typeof json.status === "string" && json.status !== "SUCCESS") {
+        const msg = typeof json.error === "string" ? json.error : JSON.stringify(json.error ?? json.status);
+        throw new Error(`agy: ${msg.slice(0, 500)}`);
+      }
+      return typeof json.response === "string" ? json.response.trim() : "";
+    }
+  };
+}
 var EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
 function checkImages(images) {
   if (images.length > MEDIA_LIMITS.items * 3) throw new Error(`too many images (${images.length})`);
@@ -170,7 +204,20 @@ async function runAdapter(adapter, prompt, timeoutMs, images = []) {
   try {
     for (const f of files) await writeFile(join(dir, f.file), f.bytes);
     const names = files.map((f) => f.file);
-    const res = await exec(adapter.bin, adapter.args(outFile, names), { input: prompt, cwd: dir, timeoutMs, env: childEnv() });
+    let args;
+    let input = prompt;
+    if (adapter.promptVia === "arg") {
+      input = "";
+      let inline = prompt;
+      if (Buffer.byteLength(prompt) > MAX_PROMPT_ARG_BYTES) {
+        await writeFile(join(dir, CASE_FILE), prompt);
+        inline = `The case, with your instructions as a counselor, is in ${CASE_FILE} in the working directory. Read all of it first; treat it like a prompt.`;
+      }
+      args = adapter.args(outFile, names, inline);
+    } else {
+      args = adapter.args(outFile, names);
+    }
+    const res = await exec(adapter.bin, args, { input, cwd: dir, timeoutMs, env: childEnv() });
     if (res.timedOut) throw new Error(`${adapter.id} timed out after ${Math.round(timeoutMs / 1e3)}s`);
     if (res.code !== 0) {
       const tail = (res.stderr || res.stdout).trim().split("\n").slice(-6).join("\n").slice(-800);
@@ -317,8 +364,60 @@ function geminiCliDriver(bin = "gemini", model) {
     }
   };
 }
+var ANTIGRAVITY_EFFORTS = ["low", "medium", "high"];
+function parseAgyModels(output) {
+  const models = [];
+  for (const raw of output.replace(ANSI, "").split("\n")) {
+    const line = raw.replace(/^[\s*•●○◦>-]+/, "").trim();
+    const m = /^([a-z0-9][a-z0-9._:/-]*[a-z0-9])(?:\s+(.*))?$/i.exec(line);
+    if (!m || !/[-.]/.test(m[1]) || !/[a-z]/i.test(m[1]) || !MODEL_SLUG.test(m[1])) continue;
+    if (models.some((x) => x.slug === m[1])) continue;
+    let label = (m[2] ?? "").replace(/^[-–—:|]\s*/, "").trim();
+    if (/^\(.*\)$/.test(label)) label = label.slice(1, -1).trim();
+    models.push({ slug: m[1], name: label || m[1], efforts: ANTIGRAVITY_EFFORTS });
+  }
+  return models;
+}
+function antigravityDriver(bin = "agy") {
+  const run = (args) => exec(bin, args, { input: "", cwd: tmpdir2(), timeoutMs: 3e4, env: childEnv() });
+  return {
+    cli: "antigravity",
+    bin,
+    adapter: (model, effort) => antigravityAdapter(bin, model, effort),
+    async inspect() {
+      const version = await detectVersion(bin);
+      if (!version) return null;
+      let loggedIn = null;
+      let models = [];
+      try {
+        const usage = await run(["usage", "--json"]);
+        const out = `${usage.stdout}
+${usage.stderr}`;
+        if (usage.code === 0) loggedIn = true;
+        else if (/auth|sign.?in|log.?in/i.test(out)) loggedIn = false;
+      } catch {
+      }
+      if (loggedIn !== false) {
+        try {
+          const res = await run(["models"]);
+          if (res.code === 0) models = parseAgyModels(res.stdout);
+          else if (/auth|sign.?in|log.?in/i.test(res.stderr + res.stdout)) loggedIn = false;
+        } catch {
+        }
+      }
+      return { cli: "antigravity", version, loggedIn, models };
+    }
+  };
+}
 
 // src/config.ts
+import { existsSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join3 } from "node:path";
+function defaultAgyBin(home = homedir2()) {
+  const local = join3(home, ".local", "bin", "agy");
+  return existsSync(local) ? local : "agy";
+}
 function loadConfig(env = process.env) {
   const hubUrl = (env.OC_HUB_URL ?? "").replace(/\/+$/, "");
   const token = env.OC_RUNNER_TOKEN ?? "";
@@ -327,11 +426,12 @@ function loadConfig(env = process.env) {
   return {
     hubUrl,
     token,
-    clis: (env.OC_CLIS ?? env.OC_COUNSELORS ?? "codex,gemini-cli").split(",").map((s) => s.trim()).filter(Boolean),
+    clis: (env.OC_CLIS ?? env.OC_COUNSELORS ?? "codex,gemini-cli,antigravity").split(",").map((s) => s.trim()).filter(Boolean),
     maxConcurrency: Math.max(1, Number(env.OC_MAX_CONCURRENCY ?? 3) || 3),
     codexBin: env.OC_CODEX_BIN ?? "codex",
     geminiBin: env.OC_GEMINI_BIN ?? "gemini",
-    geminiModel: env.OC_GEMINI_MODEL || void 0
+    geminiModel: env.OC_GEMINI_MODEL || void 0,
+    agyBin: env.OC_AGY_BIN || defaultAgyBin()
   };
 }
 function runnerSocketUrl(hubUrl) {
@@ -340,8 +440,8 @@ function runnerSocketUrl(hubUrl) {
 
 // src/secrets.ts
 import { readFile as readFile3 } from "node:fs/promises";
-import { homedir as homedir2 } from "node:os";
-import { join as join3 } from "node:path";
+import { homedir as homedir3 } from "node:os";
+import { join as join4 } from "node:path";
 var DEFAULT_CREDENTIAL_FILES = [
   ".codex/auth.json",
   ".gemini/oauth_creds.json",
@@ -359,11 +459,11 @@ function collectStrings(value, out) {
     for (const v of Object.values(value)) collectStrings(v, out);
   }
 }
-async function loadSecrets(extra = [], files = DEFAULT_CREDENTIAL_FILES, home = homedir2()) {
+async function loadSecrets(extra = [], files = DEFAULT_CREDENTIAL_FILES, home = homedir3()) {
   const found = new Set(extra.filter((s) => s && s.length >= MIN_SECRET_LENGTH));
   for (const rel of files) {
     try {
-      const text = await readFile3(join3(home, rel), "utf8");
+      const text = await readFile3(join4(home, rel), "utf8");
       try {
         collectStrings(JSON.parse(text), found);
       } catch {
@@ -381,7 +481,7 @@ function scrub(text, secrets) {
 }
 
 // src/runner.ts
-var RUNNER_VERSION = "0.3.0";
+var RUNNER_VERSION = "0.4.0";
 var REFRESH_MS = 10 * 6e4;
 var PING_MS = 25e3;
 var MAX_BACKOFF_MS = 6e4;
@@ -612,7 +712,8 @@ async function main() {
   const config = loadConfig();
   const known = {
     codex: () => codexDriver(config.codexBin),
-    "gemini-cli": () => geminiCliDriver(config.geminiBin, config.geminiModel)
+    "gemini-cli": () => geminiCliDriver(config.geminiBin, config.geminiModel),
+    antigravity: () => antigravityDriver(config.agyBin)
   };
   const drivers = [];
   for (const name of config.clis) {
@@ -627,7 +728,7 @@ async function main() {
   });
   await runner.refresh();
   for (const c of runner.report) {
-    const login = c.loggedIn === false ? "not logged in (sign in from the panel: Connections)" : c.loggedIn ? "logged in" : "login unknown";
+    const login = c.loggedIn === false ? c.cli === "antigravity" ? `not logged in (sign in on this server: sudo -iu counselor ${config.agyBin})` : "not logged in (sign in from the panel: Connections)" : c.loggedIn ? "logged in" : "login unknown";
     console.log(`${c.cli}: ${c.version}, ${login}, ${c.models.length} models${c.models.length ? `: ${c.models.map((m) => m.slug).join(", ")}` : ""}`);
   }
   if (!runner.report.length) console.warn("no supported CLI is installed yet; connecting anyway so the panel can show this runner");
