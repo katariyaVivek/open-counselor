@@ -95,7 +95,7 @@ describe("antigravity (agy)", () => {
 
   it("reads models from agy models, skipping headers and bullets", () => {
     expect(parseAgyModels("\x1b[1mAvailable models\x1b[0m\n  gemini-4-hydrogen-high   Gemini 4 Hydrogen (High)\n  • gemini-4-flash   Gemini 4 Flash\n  claude-sonnet-5-5 (Claude Sonnet 5.5)\n")).toEqual([
-      { slug: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)", efforts: ["low", "medium", "high"] },
+      { slug: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)", efforts: [] },
       { slug: "gemini-4-flash", name: "Gemini 4 Flash", efforts: ["low", "medium", "high"] },
       { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", efforts: ["low", "medium", "high"] },
     ]);

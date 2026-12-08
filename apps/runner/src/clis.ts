@@ -172,6 +172,7 @@ export function geminiCliDriver(bin = "gemini", model?: string): CliDriver {
 
 /** Efforts offered for Antigravity models; `agy models` doesn't say which each supports. */
 export const ANTIGRAVITY_EFFORTS = ["low", "medium", "high"];
+const EFFORT_IN_SLUG = /-(minimal|low|medium|high|xhigh|max)$/i;
 
 /**
  * Reads `agy models`: one model per line, its slug first and a label after
@@ -186,7 +187,9 @@ export function parseAgyModels(output: string): CliModel[] {
     if (models.some((x) => x.slug === m[1])) continue;
     let label = (m[2] ?? "").replace(/^[-–—:|]\s*/, "").trim();
     if (/^\(.*\)$/.test(label)) label = label.slice(1, -1).trim();
-    models.push({ slug: m[1], name: label || m[1], efforts: ANTIGRAVITY_EFFORTS });
+    // Slugs like gemini-4-hydrogen-high already name their effort; offer none on top.
+    const efforts = EFFORT_IN_SLUG.test(m[1]) ? [] : ANTIGRAVITY_EFFORTS;
+    models.push({ slug: m[1], name: label || m[1], efforts });
   }
   return models;
 }

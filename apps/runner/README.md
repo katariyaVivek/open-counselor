@@ -37,7 +37,7 @@ runner's user with `curl -fsSL <hub>/install.sh | sudo OC_ANTIGRAVITY=1 bash`
 has no device-code sign-in the panel could relay:
 `sudo -iu counselor /home/counselor/.local/bin/agy`, then
 `sudo systemctl restart open-counselor-runner`. Its models (`agy models`) show
-up in the panel with low, medium and high effort. Each turn runs
+up in the panel; models whose name already ends in an effort (`gemini-4-hydrogen-high`) get no separate effort, others get low, medium and high. Each turn runs
 `agy --mode default --output-format json [--model m] [--effort e] -p "<case>"`
 in an empty temp folder: in `default` mode anything that needs approval (file
 edits, commands) is refused in headless runs, so it can only answer. A case
