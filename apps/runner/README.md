@@ -52,6 +52,19 @@ Runners before 0.4.2 told it to use no tools, so it couldn't see images.
 Up to `OC_MAX_CONCURRENCY` turns run at once; each is killed after the hub's
 timeout (about 4.5 minutes).
 
+- **Reads public repositories for oversight inquiries** (0.5.0 and later). The
+  hub sends `repo_snapshot` (a GitHub `owner/name` and a ref or commit); the
+  runner downloads the tarball from `codeload.github.com` as a stream, within
+  limits (60 MB compressed, 400 MB unpacked, 20,000 entries, 4 minutes), and
+  scans each file in memory: lines that look like secrets are replaced whole,
+  credential files and data files with credentials are withheld (key names
+  only), secret-looking file names are hidden. Only the redacted copy is
+  written, to `OC_REPO_CACHE` (default `~/.cache/open-counselor/repos`,
+  mode 0700, the 10 newest snapshots kept). The hub gets a digest and later
+  the files the committee asks for (`repo_files`), always at the pinned
+  commit. No CLI is run on the repository and none is pointed at the cache.
+  Jobs run one at a time beside turns.
+
 ## Safety
 
 - CLIs never see the runner's settings: every `OC_*` variable is removed from
@@ -77,6 +90,7 @@ The setup command writes these to `/etc/open-counselor/runner.env`.
 | `OC_CLIS` | `codex,gemini-cli,antigravity` | Which CLIs to offer if installed |
 | `OC_AGY_BIN` | `~/.local/bin/agy`, else `agy` | Antigravity CLI path |
 | `OC_CODEX_BIN` / `OC_GEMINI_BIN` | `codex` / `gemini` | CLI paths |
+| `OC_REPO_CACHE` | `~/.cache/open-counselor/repos` | Redacted repository snapshots for oversight inquiries |
 | `OC_GEMINI_MODEL` | CLI default | Model for `gemini-cli` (only accounts that still have Gemini CLI access) |
 
 ## Develop

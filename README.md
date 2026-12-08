@@ -200,10 +200,17 @@ for a project (or an agent petitions for a hearing on its own work), and the
 council sits as a **committee** with the agent as **witness**.
 
 ```
+0. Optional inquiry (panel): give a public GitHub link and the committee
+   examines the code first (fetched and scanned for secrets on the owner's
+   runner; secret values never reach it), asks for the files it needs, and
+   drafts the subpoena: scope and numbered questions citing path:line. The
+   owner edits and serves it, or discards it.
 1. Subpoena (panel): agent, project, scope, optional deadline. Until the
    committee reports, the agent can't convene; every answer it gets says why.
 2. Opening statement (open_hearing): what the project does, its state, risks,
-   with code in a pack.
+   with code in a pack, and answers to the subpoena's questions if it has
+   any. A subpoena drafted from a repository puts the same commit in front of
+   the committee, so testimony can be checked against the code.
 3. The committee questions it; the hub numbers the questions (Q1, Q2, ...).
 4. Testimony (testify), up to two rounds: answered / unavailable / disputed /
    declined for each question, with evidence. Members rebuke claims the

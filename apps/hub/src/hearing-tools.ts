@@ -8,6 +8,7 @@ import {
   SANCTION_LABEL,
   type CaseBrief,
   type CasePack,
+  type DraftQuestion,
   type TestimonyAnswer,
 } from "@open-counselor/core";
 import { z } from "zod";
@@ -32,7 +33,10 @@ import {
   oversightStatus,
   recordFindingEvent,
   recordHearing,
+  recordQuestions,
+  recordTestimony,
   type HearingInfo,
+  type SubpoenaInfo,
 } from "./oversight.js";
 import { MAX_WAIT_SECONDS, sessionStatus, text } from "./report.js";
 
@@ -106,6 +110,8 @@ export async function hearingReport(hearingId: string, live: Awaited<ReturnType<
     `Project: ${hearing.project} | witness: ${hearing.witness} | called by: ${hearing.calledBy === "owner" ? "the owner (subpoena)" : "the witness"} | committee: ${live.convened.join(", ")}`,
     `Scope: ${hearing.scope}`,
   ];
+  const subpoena = hearing.subpoenaId ? await getSubpoena(env.DB, hearing.subpoenaId) : null;
+  if (subpoena?.repo) lines.push(`Repository: github.com/${subpoena.repo} at ${subpoena.sha} (fetched by the owner's runner; the committee reads it, secrets hidden)`);
   let nextCall: Record<string, unknown> | null = null;
 
   if (running) {
@@ -144,7 +150,7 @@ export async function hearingReport(hearingId: string, live: Awaited<ReturnType<
     if (chair) lines.push("", `## The committee's concerns (chaired by ${chair.counselorId})`, chair.content);
     if (open.length) {
       lines.push("", `## Questions for you (round ${round})`);
-      for (const q of open) lines.push(`- ${q.id}: ${q.ask}${q.demand ? `\n  Produce: ${q.demand}` : ""}`);
+      for (const q of open) lines.push(`- ${q.id}: ${q.ask}${q.cite ? ` [about ${q.cite}]` : ""}${q.demand ? `\n  Produce: ${q.demand}` : ""}`);
     }
     const final = live.hearing?.committeeDone || round + 1 >= HEARING_MAX_ROUNDS;
     lines.push(
@@ -173,7 +179,8 @@ export async function hearingReport(hearingId: string, live: Awaited<ReturnType<
       next_call: nextCall,
       chair: chair ? { counselor: chair.counselorId, content: chair.content } : null,
       members: members.map((t) => ({ counselor: t.counselorId, content: t.content })),
-      questions: open.map((q) => ({ id: q.id, ask: q.ask, demand: q.demand ?? null })),
+      questions: open.map((q) => ({ id: q.id, ask: q.ask, cite: q.cite ?? null, demand: q.demand ?? null })),
+      repository: subpoena?.repo ? { repo: subpoena.repo, sha: subpoena.sha } : null,
       report: report && {
         votes: report.votes,
         proposed: report.proposed,
@@ -200,7 +207,16 @@ async function ownRecord(seeker: string): Promise<ToolResult> {
   ]);
   const due = subpoenas.filter(outstanding);
   const lines = [`Oversight record for ${seeker}`];
-  lines.push("", `## Subpoenas outstanding (${due.length})`, ...due.map((s) => `- ${s.id}: ${s.project}: ${s.scope}${s.deadline ? ` (by ${s.deadline.slice(0, 10)})` : ""}${s.hearingId ? ` (hearing ${s.hearingId})` : ""}`));
+  lines.push("", `## Subpoenas outstanding (${due.length})`);
+  for (const s of due) {
+    lines.push(`- ${s.id}: ${s.project}: ${s.scope}${s.deadline ? ` (by ${s.deadline.slice(0, 10)})` : ""}${s.hearingId ? ` (hearing ${s.hearingId})` : ""}`);
+    if (s.repo) lines.push(`  The committee examined github.com/${s.repo} at commit ${s.sha}; the hearing reads the same commit.`);
+    if (s.concerns) lines.push(`  The owner's concerns: ${s.concerns}`);
+    if (s.questions.length && !s.hearingId) {
+      lines.push(`  Questions to answer in open_hearing (answers), with your opening statement:`);
+      for (const q of s.questions) lines.push(`  - ${q.id}: ${q.ask}${q.cite ? ` [about ${q.cite}]` : ""}${q.demand ? `\n    Produce: ${q.demand}` : ""}`);
+    }
+  }
   lines.push("", `## Hearings (${hearings.length})`, ...hearings.map(hearingLine));
   lines.push("", `## Open findings (${findings.length})`, ...findings.map((f) => `- ${findingRef(f)} [${f.severity}] ${f.title} (${f.status.replace("_", " ")}; hearing ${f.hearingId})`));
   lines.push("", `## Sanctions (${sanctions.length})`, ...sanctions.map((s) => `- ${SANCTION_LABEL[s.level]}: ${s.status} (hearing ${s.hearingId})`));
@@ -208,7 +224,12 @@ async function ownRecord(seeker: string): Promise<ToolResult> {
     content: [text(lines.join("\n"))],
     structuredContent: {
       witness: seeker,
-      subpoenas: due.map((s) => ({ id: s.id, project: s.project, scope: s.scope, deadline: s.deadline, hearing_id: s.hearingId })),
+      subpoenas: due.map((s) => ({
+        id: s.id, project: s.project, scope: s.scope, deadline: s.deadline, hearing_id: s.hearingId,
+        repository: s.repo ? { repo: s.repo, sha: s.sha } : null,
+        concerns: s.concerns,
+        questions: s.questions.map((q) => ({ id: q.id, ask: q.ask, cite: q.cite ?? null, demand: q.demand ?? null })),
+      })),
       hearings: hearings.map((h) => ({ id: h.id, project: h.project, reported: h.reported, created_at: h.createdAt, called_by: h.calledBy })),
       open_findings: findings.map((f) => ({ id: findingRef(f), severity: f.severity, title: f.title, status: f.status, hearing_id: f.hearingId })),
       sanctions: sanctions.map((s) => ({ level: s.level, status: s.status, hearing_id: s.hearingId })),
@@ -231,7 +252,10 @@ export function registerOversightTools(
         "opening statement and the code you share, questions you over up to two rounds of testimony, rebukes claims your own " +
         "material contradicts, and files a report with findings and a vote on a sanction (warning, restrict, suspend) that " +
         "the owner confirms or rejects.\n\n" +
-        "Under subpoena: pass subpoena_id (from the oversight notice); the owner set the project and scope. Councils " +
+        "Under subpoena: pass subpoena_id (from the oversight notice); the owner set the project and scope. If the " +
+        "committee drafted the subpoena from the project's repository, it comes with numbered questions (get_hearing with " +
+        "no arguments lists them): answer each in answers, as you would with testify. The committee reads the repository " +
+        "itself at the commit it examined, so it can check your answers against the code. Councils " +
         "(convene, follow_up) are refused until the committee reports. Without one, you can petition for a hearing on your " +
         "own work: give project and scope.\n\n" +
         `The opening statement (${OPENING_MIN}+ characters) should say what the project does, its current state, what works, ` +
@@ -242,15 +266,36 @@ export function registerOversightTools(
         project: z.string().min(2).max(200).optional().describe("Petitions only: the project, e.g. owner/repo."),
         scope: z.string().min(20).max(4_000).optional().describe("Petitions only: what the hearing should examine."),
         opening: z.string().min(1).max(30_000).describe("Your opening statement."),
+        answers: z
+          .array(
+            z.object({
+              question: z.string().regex(/^Q\d{1,3}$/).describe("The subpoena's question id, e.g. Q3."),
+              disposition: z.enum(DISPOSITIONS),
+              answer: z.string().min(1).max(10_000),
+              evidence: z.string().max(20_000).optional().describe("Verbatim: test output, logs, command output, measurements."),
+            }),
+          )
+          .max(20)
+          .default([])
+          .describe("Under a subpoena with questions: an answer to each (questions you leave out are recorded as unanswered)."),
         pack: deps.packSchema.describe("Code, diffs and images the committee should see: same format and limits as convene's pack."),
         wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).default(50),
       }),
     },
-    async (input: { subpoena_id?: string; project?: string; scope?: string; opening: string; pack?: unknown; wait_seconds: number }) => {
+    async (input: {
+      subpoena_id?: string;
+      project?: string;
+      scope?: string;
+      opening: string;
+      answers: Array<{ question: string; disposition: TestimonyAnswer["disposition"]; answer: string; evidence?: string }>;
+      pack?: unknown;
+      wait_seconds: number;
+    }) => {
       const seeker = seekerName();
       let project: string;
       let scope: string;
       let calledBy: string;
+      let subpoena: SubpoenaInfo | null = null;
       if (input.subpoena_id) {
         const s = await getSubpoena(env.DB, input.subpoena_id);
         if (!s || s.witness !== seeker) return fail(`No subpoena ${input.subpoena_id} for you (${seeker}).`);
@@ -260,6 +305,7 @@ export function registerOversightTools(
         if (!access.ok) return fail(access.error);
         ({ project, scope } = s);
         calledBy = "owner";
+        subpoena = s;
       } else {
         if (!input.project || !input.scope) return fail("A petition needs project and scope (what the hearing should examine). Answering a subpoena? Pass its subpoena_id.");
         const access = await checkAccess(env.DB, seeker, "petition");
@@ -268,11 +314,25 @@ export function registerOversightTools(
         scope = input.scope;
         calledBy = seeker;
       }
+      const subpoenaQuestions: DraftQuestion[] = subpoena?.questions ?? [];
+      const qids = new Set(subpoenaQuestions.map((q) => q.id));
+      const strays = input.answers.filter((a) => !qids.has(a.question)).map((a) => a.question);
+      if (strays.length) {
+        return fail(
+          subpoenaQuestions.length
+            ? `Not questions of this subpoena: ${strays.join(", ")}. Its questions are ${[...qids].join(", ")}.`
+            : "This hearing has no questions yet, so leave answers out: the committee asks its questions after your opening statement.",
+        );
+      }
+      const seenAnswers = new Set<string>();
+      const twice = input.answers.filter((a) => (seenAnswers.has(a.question) ? true : (seenAnswers.add(a.question), false))).map((a) => a.question);
+      if (twice.length) return fail(`Answered more than once: ${[...new Set(twice)].join(", ")}.`);
       const underWay = await hearingsUnderWay(env.DB, seeker);
       if (underWay.length) return fail(`You already have a hearing under way: ${underWay[0].id} (${underWay[0].project}). Finish it first (get_hearing).`);
 
-      const { clean, findings } = createRedactor();
+      const { clean, optional, findings } = createRedactor();
       const opening = clean(input.opening);
+      const openingAnswers: TestimonyAnswer[] = input.answers.map((a) => ({ question: a.question, disposition: a.disposition, answer: clean(a.answer), evidence: optional(a.evidence) }));
       const { pack, issues: packIssues } = await toPack(input.pack);
       const issues = [
         ...(opening.trim().length < OPENING_MIN ? [`Opening statement too short (${opening.trim().length} characters; at least ${OPENING_MIN}): say what the project does, its state, what works, what doesn't and known risks.`] : []),
@@ -300,6 +360,12 @@ export function registerOversightTools(
         return fail("A hearing for that subpoena was opened at the same time. Call get_hearing with no arguments to find it.");
       }
       const specs = Object.fromEntries(choice.council.map((c) => [c.id, c.spec]));
+      // The repository evidence the inquiry gathered, at the commit the subpoena names.
+      const repo = subpoena?.inquiryId ? await env.SESSIONS.get(env.SESSIONS.idFromName(subpoena.inquiryId)).evidence(subpoenaQuestions) : null;
+      if (subpoenaQuestions.length) {
+        await recordQuestions(env.DB, hearingId, 0, subpoenaQuestions.map((q) => ({ ...q, from: q.from ?? [] })));
+        await recordTestimony(env.DB, hearingId, 1, openingAnswers);
+      }
       await env.SESSIONS.get(env.SESSIONS.idFromName(hearingId)).start({
         sessionId: hearingId,
         mode: "hammer",
@@ -307,7 +373,16 @@ export function registerOversightTools(
         pack,
         council,
         specs,
-        hearing: { project: clean(project), scope: clean(scope), witness: seeker, calledBy, opening },
+        hearing: {
+          project: clean(project),
+          scope: clean(scope),
+          witness: seeker,
+          calledBy,
+          opening,
+          ...(subpoena?.concerns ? { concerns: subpoena.concerns } : {}),
+          ...(repo ? { repo } : {}),
+          ...(subpoenaQuestions.length ? { subpoenaQuestions, openingAnswers } : {}),
+        },
       });
       const result = await waitHearing(hearingId, input.wait_seconds);
       if (findings.length) result.content.unshift(text(`Note: ${findings.length} likely secret(s) were redacted from your statement before it was shared or stored.`));

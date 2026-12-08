@@ -75,15 +75,16 @@ export function isCredentialPath(path: string): boolean {
   if (/^\.env\.(example|sample|template|dist)$/i.test(name)) return false;
   return (
     /^\.env(\..+)?$/i.test(name) ||
-    /^(\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.dockercfg|\.htpasswd|auth\.json|credentials(\.json)?|service-account.*\.json)$/i.test(name) ||
+    /^(\.npmrc|\.pypirc|\.netrc|\.pgpass|\.s3cfg|\.boto|\.git-credentials|\.dockercfg|\.htpasswd|auth\.json|credentials(\.json)?|service-account.*\.json)$/i.test(name) ||
+    /^kubeconfig/i.test(name) ||
     /^id_(rsa|dsa|ecdsa|ed25519)$/i.test(name) ||
-    /\.(pem|key|p12|pfx|jks|keystore|kdbx|tfvars|tfstate|tfstate\.backup)$/i.test(name) ||
+    /\.(pem|key|p12|pfx|jks|keystore|kdbx|ovpn|tfvars|tfstate|tfstate\.backup)$/i.test(name) ||
     /^secrets?\.(json|ya?ml|toml|env)$/i.test(name)
   );
 }
 
 /** Config files hold literal values unquoted (KEY=value); in code an unquoted value is a reference. */
-const CONFIG_FILE = /(^|\/)(\.env[^/]*|[^/]+\.(ya?ml|toml|ini|cfg|conf|properties|json|env|tfvars)|[^/]+\.(sh|bash|zsh|fish|envrc)|\.envrc|Makefile|Dockerfile[^/]*|docker-compose[^/]*|compose\.ya?ml|Procfile)$/i;
+export const CONFIG_FILE = /(^|\/)(\.env[^/]*|[^/]+\.(ya?ml|toml|ini|cfg|conf|properties|json|env|tfvars)|[^/]+\.(sh|bash|zsh|fish|envrc)|\.envrc|Makefile|Dockerfile[^/]*|docker-compose[^/]*|compose\.ya?ml|Procfile)$/i;
 
 /** Decodes a path as git writes it: "a/with space\303\251" when quoted. */
 function gitPath(raw: string): string {

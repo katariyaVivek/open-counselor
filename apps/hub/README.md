@@ -24,7 +24,7 @@ remote MCP to convene a council of AI models. Runs on Cloudflare's free plan.
 | `follow_up` | Another round with the same council once it has answered: `evidence` (what counselors asked for, verbatim), `notes`, an optional sharper `question`, more code or images in `pack`, optionally only some `counselors`. Up to 2 follow-ups per session |
 | `search_records` | Past sessions matching `query` (words, or "quoted phrases"), optionally only a `kind` or a latest-outcome `verdict`; best match first, each with its bottom line and latest outcome. No query lists recent sessions |
 | `record_outcome` | Records what the seeker decided and how it turned out: `followed` (yes/partly/no), `verdict` (helped/partly/no_help/misleading), `outcome` (what happened and how it's known), optional `decision` and `credit` (counselors whose advice proved right). Call again if the story changes; every record is kept |
-| `open_hearing` | Opens an oversight hearing with an `opening` statement (200+ characters) and optional `pack`. Pass `subpoena_id` to answer a subpoena (the owner set the project and scope), or `project` and `scope` to petition for a hearing on your own work. One hearing per agent at a time; the default council sits as the committee |
+| `open_hearing` | Opens an oversight hearing with an `opening` statement (200+ characters) and optional `pack`. Pass `subpoena_id` to answer a subpoena (the owner set the project and scope; a subpoena drafted from a repository also has numbered questions, answered in `answers`), or `project` and `scope` to petition for a hearing on your own work. One hearing per agent at a time; the default council sits as the committee |
 | `get_hearing` | A hearing's state: while it awaits testimony, the chair's summary of concerns and the numbered questions (with `next_call`); once reported, the report, findings (`F12`...), each member's vote and the sanction's status. `wait_seconds` waits while the committee deliberates. No `hearing_id`: the agent's subpoenas, hearings, open findings and sanctions |
 | `testify` | Answers questions from the last round: each `{question: "Q3", disposition: answered/unavailable/disputed/declined, answer, evidence}`, plus `statement` and `pack`. Left-out questions are recorded as unanswered. `rest: true` makes it the last testimony; the third round always is |
 | `report_compliance` | `finding` (`F12`) and `remediation` (what changed and how it was verified). The owner closes or reopens the finding |
@@ -332,6 +332,52 @@ strongest confirmed sanction applies; lifting one leaves any others in force.
 Deadlines only mark a subpoena overdue in the panel. Nothing is automatic
 beyond the refusals above: no contempt, no automatic suspension or lifting.
 
+### Subpoenas drafted from a repository (inquiries)
+
+With a public GitHub link in the subpoena form, the committee examines the
+code first and drafts the subpoena; nothing reaches the agent until the owner
+serves it. An inquiry is a council session with its own records, `inquiries`
+and `inquiry_events` (`migrations/0011_inquiries.sql`):
+
+1. **Snapshot.** The hub asks a runner (0.5.0 or later) for the repository.
+   The runner downloads `codeload.github.com/<owner>/<name>/tar.gz/<ref>` and
+   reads it as a stream (at most 60 MB compressed, 400 MB unpacked, 20,000
+   entries), takes the commit from the archive, and scans every text file
+   before anything leaves the machine. It sends a digest (summary, file tree,
+   the most relevant files in full, about 90k characters, the owner's concerns
+   putting matching files first), the list of readable paths, and a summary of
+   what it hid: `path:line` and kind of every hidden line, and the withheld
+   files. The hub hashes the digest itself and records the summary.
+2. **Survey** (round 1): every member reads the same digest and names the
+   files it needs. The hub fetches up to 40 of them (about 120k characters),
+   most requested first, from the same commit.
+3. **Review** (round 2): members propose questions that cite the code
+   (`path:line`) and name the evidence the witness must produce.
+4. **Draft:** the chair merges them into a scope and at most 10 questions,
+   attributed to the members who proposed them; the hub numbers them.
+
+The owner reads the draft in the panel, can edit the scope, untick questions
+and set a deadline, then **Serve**s it (or **Discard**s it). The subpoena
+records the repository, the commit and the questions. The witness reads them
+with `get_hearing` (no arguments) and answers them in `open_hearing`'s
+`answers` alongside its opening statement. The hearing's committee reads the
+same digest and files at the same commit (cited files first), so it can check
+the testimony against the code; its own questions are numbered after the
+subpoena's.
+
+**Secrets.** Scanning is on the runner and best effort, failing closed: a
+line that looks like a credential is replaced whole by
+`[REDACTED line: <kinds>]` (line numbers stay), credential files (`.env`,
+keys, `kubeconfig`, ...) are withheld with only their key names shown, data and
+config files with a high-confidence hit and notebooks, logs and HAR files with
+any hit are withheld whole, and a file whose name looks like a secret is
+listed as `[file name withheld]`. Counselors are told that only
+high-confidence kinds (named key formats, private keys) almost certainly mark
+a credential. The panel lists every hidden location, never a value: the
+repository is public, so a real credential listed there is already exposed and
+should be rotated. Only the tree at that commit is read: not git history,
+submodules, LFS content or non-UTF-8 files.
+
 ## Records
 
 The ledger lives in D1 (`migrations/0001_init.sql`, later migrations add
@@ -374,7 +420,10 @@ JavaScript.
     Effort is sent as `reasoning_effort` (low/medium/high), only if you pick one.
   - **Recent changes:** every settings change, recorded append-only (never key
     values).
-- **Oversight:** issue a subpoena (agent, project, scope, optional deadline),
+- **Oversight:** issue a subpoena (agent, project, scope, optional deadline;
+  or a public GitHub repository, for the committee to examine and draft the
+  subpoena: review the draft, the hidden secrets' locations and the questions,
+  then serve or discard it),
   cancel one, decide on proposed sanctions (**Confirm and enforce** or
   **Reject**), lift sanctions in force, and close or reopen findings (with the
   agent's reported remediation). Each hearing has its own page: scope, opening

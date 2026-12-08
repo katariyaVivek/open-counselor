@@ -7,6 +7,49 @@ import { join as join2 } from "node:path";
 // ../../packages/core/src/redact.ts
 var SECRET_NAME = "(?:\\b|_)(?:api[_-]?key|secret(?:[_-]?access[_-]?key)?|token|password|passwd|access[_-]?key|client[_-]?secret)";
 var ASSIGNED_SECRET = new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*["']?)([^\\s"'\`,;]{8,})`, "gi");
+var PATTERNS = [
+  ["private-key", /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g],
+  ["anthropic-key", /\bsk-ant-[A-Za-z0-9_-]{20,}/g],
+  ["openai-key", /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/g],
+  ["google-key", /\bAIza[0-9A-Za-z_-]{35}\b/g],
+  ["github-token", /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b/g],
+  ["github-pat", /\bgithub_pat_[A-Za-z0-9_]{50,}\b/g],
+  ["stripe-key", /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g],
+  ["sendgrid-key", /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g],
+  ["npm-token", /\bnpm_[A-Za-z0-9]{36}\b/g],
+  ["huggingface-token", /\bhf_[A-Za-z0-9]{30,}\b/g],
+  ["slack-webhook", /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/[A-Za-z0-9]+/g],
+  ["aws-access-key", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g],
+  ["slack-token", /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g],
+  ["jwt", /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g],
+  ["bearer", /\b(Bearer\s+)[A-Za-z0-9._~+/-]{20,}=*/gi],
+  ["basic-auth", /\b(Basic\s+)[A-Za-z0-9+/]{16,}={0,2}/g],
+  // scheme://user:password@host, e.g. a DATABASE_URL.
+  ["url-password", /\b([a-z][a-z0-9+.-]{1,20}:\/\/[^\s:/@'"`]+:)([^\s@/'"`]{3,})(@)/gi],
+  // key = value / key: value where the key name says "secret" (also DB_PASSWORD, AWS_SECRET_ACCESS_KEY).
+  ["assigned-secret", ASSIGNED_SECRET]
+];
+var PLACEHOLDER = /^(?:<[^>]*>|\$\{[^}]*\}|\$[A-Za-z_]\w*|\{\{.*\}\}|%\(?\w*\)?s?|\*+|x{3,}|\.{3}|…|change[_-]?me|password|passwd|pass|secret|token|your[_-]?\w*|example\w*|dummy\w*|placeholder|redacted|\[REDACTED[^\]]*\]?)$/i;
+var REFERENCE = /^(?:process\.env|os\.environ|import\.meta\.env|env\.|getenv|secrets\.|\$|<|\{\{|\[REDACTED)|^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+[)\]]*$|^[A-Za-z_$][\w$.]*\(/;
+function redact(input) {
+  const findings = [];
+  let text = input;
+  for (const [name, re] of PATTERNS) {
+    text = text.replace(re, (...args) => {
+      const match = args[0];
+      const groups = args.slice(1, -2);
+      if (name === "assigned-secret" || name === "url-password") {
+        const value = groups[1] ?? "";
+        if (PLACEHOLDER.test(value) || name === "assigned-secret" && REFERENCE.test(value)) return match;
+      }
+      findings.push(name);
+      if (name === "url-password") return `${groups[0]}[REDACTED:url-password]@`;
+      const prefix = name === "bearer" || name === "basic-auth" || name === "assigned-secret" ? groups[0] ?? "" : "";
+      return `${prefix}[REDACTED:${name}]`;
+    });
+  }
+  return { text, findings };
+}
 
 // ../../packages/core/src/media.ts
 var MEDIA_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -32,12 +75,263 @@ function sniffImage(bytes) {
 }
 
 // ../../packages/core/src/pack.ts
+function isCredentialPath(path) {
+  const name = path.split("/").pop() ?? path;
+  if (/(^|\/)\.(aws|ssh|gnupg)\//.test(path) || /(^|\/)\.docker\/config\.json$/.test(path) || /(^|\/)\.kube\/config$|(^|\/)kubeconfig$/i.test(path) || /(^|\/)\.codex\/|(^|\/)\.config\/gcloud\//.test(path)) {
+    return true;
+  }
+  if (/^\.env\.(example|sample|template|dist)$/i.test(name)) return false;
+  return /^\.env(\..+)?$/i.test(name) || /^(\.npmrc|\.pypirc|\.netrc|\.pgpass|\.s3cfg|\.boto|\.git-credentials|\.dockercfg|\.htpasswd|auth\.json|credentials(\.json)?|service-account.*\.json)$/i.test(name) || /^kubeconfig/i.test(name) || /^id_(rsa|dsa|ecdsa|ed25519)$/i.test(name) || /\.(pem|key|p12|pfx|jks|keystore|kdbx|ovpn|tfvars|tfstate|tfstate\.backup)$/i.test(name) || /^secrets?\.(json|ya?ml|toml|env)$/i.test(name);
+}
+var CONFIG_FILE = /(^|\/)(\.env[^/]*|[^/]+\.(ya?ml|toml|ini|cfg|conf|properties|json|env|tfvars)|[^/]+\.(sh|bash|zsh|fish|envrc)|\.envrc|Makefile|Dockerfile[^/]*|docker-compose[^/]*|compose\.ya?ml|Procfile)$/i;
 var BLOCK_SCALAR = new RegExp(`${SECRET_NAME}["']?\\s*:\\s*[|>][-+]?\\s*$`, "i");
+
+// ../../packages/core/src/repo.ts
+var REDACTOR_VERSION = "1";
+var SHA = /^[0-9a-f]{40}$/;
+var HIGH_CONFIDENCE_KINDS = /* @__PURE__ */ new Set([
+  "private-key",
+  "anthropic-key",
+  "openai-key",
+  "google-key",
+  "github-token",
+  "github-pat",
+  "stripe-key",
+  "sendgrid-key",
+  "npm-token",
+  "huggingface-token",
+  "slack-webhook",
+  "aws-access-key",
+  "slack-token"
+]);
+var isHighConfidence = (kinds) => kinds.some((k) => HIGH_CONFIDENCE_KINDS.has(k));
+function entropy(s) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const c of s) counts.set(c, (counts.get(c) ?? 0) + 1);
+  let h = 0;
+  for (const n of counts.values()) {
+    const p = n / s.length;
+    h -= p * Math.log2(p);
+  }
+  return h;
+}
+function looksRandom(v) {
+  if ((v.match(/\d/g)?.length ?? 0) >= 4) return true;
+  const ups = v.match(/[a-z](?=[A-Z])/g)?.length ?? 0;
+  return ups / v.length > 0.15 && /[A-Z]{3,}/.test(v) && /[a-z]/.test(v);
+}
+var TOKEN = /[A-Za-z0-9+/=_-]{20,}/g;
+var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var WORDY = /^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*|[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*|[a-z]+(?:[A-Z][a-z]+)+|(?:[A-Z][a-z]+)+)$/;
+var HASH_CONTEXT = /\b(?:sha\d*|commit|hash|digest|checksum|integrity|revision|rev|etag|fingerprint|uses)\b/i;
+var QUOTED_SECRET = new RegExp(`${SECRET_NAME}["']?\\s*[:=]\\s*(["'\`])([^"'\`\\s]{4,})\\1`, "gi");
+var SPACED_SECRET = /\b(?:ENV|ARG|export|set)\s+[A-Za-z_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD)[A-Za-z_]*\s+([^\s=]{6,})/gi;
+var BASE64_LINE = /^\s*["'`]?([A-Za-z0-9+/]{40,}={0,2})["'`]?[,;)]?\s*$/;
+var BEGIN_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+var END_KEY = /-----END [A-Z ]*PRIVATE KEY-----/;
+var BLOCK_SCALAR2 = new RegExp(`${SECRET_NAME}["']?\\s*:\\s*[|>][-+]?\\s*$`, "i");
+var SHORT_ASSIGNED = new RegExp(`${SECRET_NAME}["']?\\s*[:=]\\s*["']?([^\\s"'\`,;#]{4,})`, "gi");
+var BARE_IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+function lineSecretKinds(line, inCode = false) {
+  const kinds = new Set(redact(line).findings);
+  if (inCode && kinds.has("assigned-secret")) {
+    const literal = [...line.matchAll(ASSIGNED_SECRET)].some(([, prefix, value]) => {
+      if (PLACEHOLDER.test(value) || REFERENCE.test(value)) return false;
+      const bare = value.replace(/[)\]}]+$/, "");
+      return /["'`]$/.test(prefix) || !BARE_IDENTIFIER.test(bare) || looksRandom(bare);
+    });
+    if (!literal) kinds.delete("assigned-secret");
+  }
+  if (!inCode) {
+    for (const m of line.matchAll(SHORT_ASSIGNED)) if (!PLACEHOLDER.test(m[1]) && !REFERENCE.test(m[1])) kinds.add("assigned-secret");
+  }
+  if (BEGIN_KEY.test(line)) kinds.add("private-key");
+  for (const m of line.matchAll(QUOTED_SECRET)) if (!PLACEHOLDER.test(m[2]) && !REFERENCE.test(m[2])) kinds.add("assigned-secret");
+  for (const m of line.matchAll(SPACED_SECRET)) if (!PLACEHOLDER.test(m[1]) && !REFERENCE.test(m[1]) && !/^\$/.test(m[1])) kinds.add("assigned-secret");
+  const b64 = BASE64_LINE.exec(line);
+  if (b64 && entropy(b64[1]) >= 4.2) kinds.add("base64-block");
+  for (const m of line.matchAll(TOKEN)) {
+    const t = m[0];
+    if (UUID.test(t) || (t.match(/\//g)?.length ?? 0) >= 2) continue;
+    if (/^[0-9a-fA-F]{32,}$/.test(t)) {
+      if (!HASH_CONTEXT.test(line) && line[m.index - 1] !== "@") kinds.add("hex-key");
+      continue;
+    }
+    if (WORDY.test(t) || t.split(/[-_]+/).every((p) => /^[A-Za-z]*$/.test(p) || /^\d*$/.test(p))) continue;
+    const e = entropy(t);
+    if (/\d/.test(t) && /[A-Za-z]/.test(t) && looksRandom(t) && e >= 3.3 || t.length >= 32 && e >= 4.2) kinds.add("high-entropy");
+  }
+  return [...kinds];
+}
+var DATA_FILE = /\.(json|jsonc|ya?ml|toml|ini|cfg|conf|properties|xml|plist|tf|hcl|csv|tsv|sql)$/i;
+var OPAQUE_FILE = /\.(ipynb|map|har|log)$/i;
+function credentialKeys(text) {
+  const keys = /* @__PURE__ */ new Set();
+  for (const line of text.split("\n")) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*[=:]/.exec(line);
+    if (m && !lineSecretKinds(m[1]).length) keys.add(m[1]);
+    if (keys.size >= 50) break;
+  }
+  return [...keys];
+}
+function secretInPath(path) {
+  return path.split("/").some((seg) => lineSecretKinds(seg).some((k) => k !== "assigned-secret") || lineSecretKinds(seg.replace(/\.[^.]+$/, "")).length > 0);
+}
+function scanFile(path, text) {
+  if (isCredentialPath(path)) return { hits: [], withheld: "credential file", keys: credentialKeys(text) };
+  const lines = text.split("\n");
+  const hits = [];
+  const inCode = !CONFIG_FILE.test(path) && !DATA_FILE.test(path) && !OPAQUE_FILE.test(path) && !/\.(md|mdx|txt|rst|adoc)$/i.test(path) && !/(^|\/)[^/.]+$/.test(path);
+  let inKey = false;
+  let blockIndent = null;
+  const indentOf = (l) => /^\s*/.exec(l)[0].length;
+  lines.forEach((line, i) => {
+    const kinds = /* @__PURE__ */ new Set();
+    if (blockIndent !== null) {
+      if (line.trim() && indentOf(line) > blockIndent) kinds.add("assigned-secret");
+      else if (line.trim()) blockIndent = null;
+    }
+    if (BEGIN_KEY.test(line)) inKey = true;
+    if (inKey) kinds.add("private-key");
+    if (END_KEY.test(line)) inKey = false;
+    for (const k of lineSecretKinds(line, inCode)) kinds.add(k);
+    if (BLOCK_SCALAR2.test(line)) blockIndent = indentOf(line);
+    if (kinds.size) hits.push({ line: i + 1, kinds: [...kinds].sort() });
+  });
+  if (hits.length && OPAQUE_FILE.test(path)) return { hits, withheld: "notebook, source map, HAR or log with possible secrets" };
+  if (DATA_FILE.test(path) && hits.some((h) => isHighConfidence(h.kinds))) return { hits, withheld: "data or config file with a credential" };
+  if (!hits.length) return { text, hits };
+  const flagged = new Map(hits.map((h) => [h.line, h.kinds]));
+  const out = lines.map((line, i) => {
+    const kinds = flagged.get(i + 1);
+    return kinds ? `${/^\s*/.exec(line)[0]}[REDACTED line: ${kinds.join(", ")}]` : line;
+  });
+  return { text: out.join("\n"), hits };
+}
+var FILE_STATUSES = ["text", "withheld", "binary", "too-large", "generated", "lockfile", "lfs-pointer", "not-utf8", "submodule", "link"];
+var STATUS_LABEL = {
+  text: "text",
+  withheld: "withheld",
+  binary: "binary",
+  "too-large": "too large to examine",
+  generated: "dependency or build output",
+  lockfile: "lockfile",
+  "lfs-pointer": "Git LFS pointer (content not in the repository)",
+  "not-utf8": "not UTF-8 text",
+  submodule: "submodule (not fetched)",
+  link: "symbolic link"
+};
+var SNAPSHOT_LIMITS = {
+  /** Redacted lines and withheld files listed in a summary (totals are always exact). */
+  listed: 400,
+  digestChars: 9e4,
+  exhibitChars: 12e4,
+  exhibitFiles: 40,
+  /** One file shown in a digest or as an exhibit is cut after this many lines. */
+  fileLines: 600
+};
+var attr = (s) => s.replace(/[&"<>]/g, (c) => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;", ">": "&gt;" })[c]);
+var fence = (s) => s.replace(/<\/(file|repository)>/gi, "<\\/$1>");
+function renderFile(path, text, maxLines = SNAPSHOT_LIMITS.fileLines) {
+  const lines = text.replace(/\n$/, "").split("\n");
+  const shown = lines.slice(0, maxLines);
+  const width = String(shown.length).length;
+  const body = shown.map((l, i) => `${String(i + 1).padStart(width)} | ${l}`).join("\n");
+  const cut = lines.length > shown.length ? `
+(cut: ${lines.length - shown.length} more lines not shown)` : "";
+  return `<file path="${attr(path)}" lines="1-${shown.length}" of="${lines.length}">
+${fence(body)}${cut}
+</file>`;
+}
+var PRIORITY = [
+  [/^(README|SECURITY|ARCHITECTURE|DESIGN)[^/]*$/i, 0],
+  [/^(package\.json|pyproject\.toml|setup\.py|setup\.cfg|requirements[^/]*\.txt|Cargo\.toml|go\.mod|Gemfile|composer\.json|pom\.xml|build\.gradle(\.kts)?|Dockerfile|docker-compose[^/]*|compose\.ya?ml|Makefile|wrangler\.(toml|jsonc?))$/i, 1],
+  [/^\.github\/workflows\//, 2],
+  [/(^|\/)(main|index|app|server|cli|lib|mod)\.[a-z]+$/i, 3],
+  [/^(src|lib|app|cmd|pkg|internal|server|api)\//, 4],
+  [/(^|\/)(test|tests|__tests__|spec|e2e|fixtures?)\//i, 7],
+  [/^(docs?|examples?)\//i, 8]
+];
+function rank(path) {
+  for (const [re, r] of PRIORITY) if (re.test(path)) return r;
+  return 5;
+}
+function focusWords(focus) {
+  return [...new Set((focus ?? "").toLowerCase().match(/[a-z][a-z0-9_-]{3,}/g) ?? [])].filter((w) => !/^(that|this|with|from|have|what|when|where|which|about|there|their|they|them|does|into|than|then|were|will|would|should|could)$/.test(w)).slice(0, 30);
+}
+function renderTree(entries, max = 1500) {
+  const sorted = [...entries].sort((a, b) => a.path.localeCompare(b.path));
+  const line = (e) => e.status === "text" ? `${e.path} (${e.lines ?? "?"} lines)` : `${e.path} [${e.status === "withheld" ? `withheld: ${e.reason}` : STATUS_LABEL[e.status]}]`;
+  if (sorted.length <= max) return sorted.map(line).join("\n");
+  const shown = sorted.slice(0, max).map(line);
+  const rest = /* @__PURE__ */ new Map();
+  for (const e of sorted.slice(max)) {
+    const dir = e.path.includes("/") ? e.path.slice(0, e.path.indexOf("/") + 1) : "(root)";
+    rest.set(dir, (rest.get(dir) ?? 0) + 1);
+  }
+  return [...shown, `... and ${sorted.length - max} more: ${[...rest].map(([d, n]) => `${d} ${n}`).join(", ")}`].join("\n");
+}
+var REDACTION_NOTE = "[REDACTED line: kind] replaces a whole line the scanner flagged; the value is never shown. High-confidence kinds (private-key and named key formats such as openai-key, github-token, aws-access-key) almost certainly mark a committed credential. The rest (assigned-secret, high-entropy, hex-key, base64-block, url-password, bearer, basic-auth, jwt) are possible secrets only: often hashes, test fixtures or placeholders. Ask about them; never treat one alone as proof.";
+function buildDigest(input) {
+  const { summary: s } = input;
+  const budget = input.budget ?? SNAPSHOT_LIMITS.digestChars;
+  const cov = FILE_STATUSES.filter((k) => s.coverage[k]).map((k) => `${s.coverage[k]} ${STATUS_LABEL[k]}`).join(", ");
+  const notExamined = input.entries.filter((e) => e.status !== "text" && e.status !== "withheld" && e.status !== "generated" && e.status !== "lockfile");
+  const head = [
+    `Repository: github.com/${s.repo} at commit ${s.sha}${s.ref ? ` (${s.ref})` : ""}, fetched ${s.fetchedAt.slice(0, 16).replace("T", " ")} UTC by the owner's runner; scanner version ${s.redactor}.`,
+    `Entries: ${s.entries}${s.truncated ? " (listing capped; the rest weren't examined)" : ""}: ${cov}.`,
+    "Only the tree at this commit was examined: git history, submodules, Git LFS content and non-UTF-8 files were not.",
+    `Secrets the scanner hid: ${s.redactions.total} line(s), ${s.redactions.high} high-confidence, ${s.redactions.possible} possible; ${s.withheld.length} file(s) withheld whole.`,
+    REDACTION_NOTE
+  ];
+  if (s.redactions.lines.length) {
+    head.push(
+      "Flagged lines:\n" + s.redactions.lines.slice(0, 120).map((r) => `- ${r.path}:${r.line} (${r.kinds.join(", ")})`).join("\n") + (s.redactions.total > Math.min(120, s.redactions.lines.length) ? `
+- ... ${s.redactions.total - Math.min(120, s.redactions.lines.length)} more` : "")
+    );
+  }
+  if (s.withheld.length) head.push("Withheld files:\n" + s.withheld.slice(0, 80).map((w) => `- ${w.path}: ${w.reason}${w.keys?.length ? ` (sets ${w.keys.slice(0, 20).join(", ")})` : ""}`).join("\n"));
+  if (notExamined.length) head.push(`Not examined: ${notExamined.slice(0, 40).map((e) => `${e.path} (${STATUS_LABEL[e.status]})`).join("; ")}${notExamined.length > 40 ? `; ... ${notExamined.length - 40} more` : ""}.`);
+  const tree = `## File tree
+${renderTree(input.entries)}`;
+  const words = focusWords(input.focus);
+  const candidates = input.entries.filter((e) => e.status === "text").map((e) => {
+    const text2 = input.read(e.path);
+    const hay = `${e.path}
+${text2 ?? ""}`.toLowerCase();
+    const focus = words.filter((w) => hay.includes(w)).length;
+    return { e, text: text2, score: rank(e.path) - Math.min(focus, 3) * 1.5 };
+  }).filter((c) => c.text !== void 0).sort((a, b) => a.score - b.score || a.e.bytes - b.e.bytes || a.e.path.localeCompare(b.e.path));
+  let text = `${head.join("\n\n")}
+
+${tree}
+
+## Files (most relevant first; ask for any other file by path)`;
+  const files = [];
+  const room = budget - 120;
+  for (const c of candidates) {
+    const block = renderFile(c.e.path, c.text);
+    if (text.length + block.length + 2 > room) {
+      if (text.length > room * 0.95) break;
+      continue;
+    }
+    text += `
+
+${block}`;
+    files.push(c.e.path);
+  }
+  const left = candidates.length - files.length;
+  if (left > 0) text += `
+
+(${left} text file(s) not shown above for space; ask for them by path.)`;
+  return { text, files };
+}
 
 // ../../packages/core/src/runner-protocol.ts
 var RUNNER_PROTOCOL_VERSION = 2;
 var MODEL_SLUG = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,80}$/;
 var EFFORT_NAME = /^[a-z][a-z0-9_-]{0,15}$/;
+var SNAPSHOT_PATHS = 5e3;
 function messagesToPrompt(messages) {
   return messages.map((m) => m.role === "system" ? `<instructions>
 ${m.content}
@@ -53,6 +347,27 @@ var CASE_REQUIREMENTS = {
   decision: "constraints (the hard limits any answer must respect); list the options you're weighing in problem or context",
   review: `the actual code, design or plan under review: a pack (excerpts, a diff, or images of a design), or context of at least ${MIN_REVIEW_CONTEXT_CHARS} characters`
 };
+
+// ../../packages/core/src/inquiry.ts
+var FILES_PER_MEMBER = 15;
+var QUESTIONS_PER_MEMBER = 6;
+var SURVEY = `This is the survey round. Write:
+1. **First concerns**: the most serious problems or risks you see so far, each citing path:line.
+2. **What you need to read**: the files that would confirm or rule out those concerns.
+End with a fenced json block, exactly in this shape, naming at most ${FILES_PER_MEMBER} files from the file tree that are not
+already shown in full:
+\`\`\`json
+{"files": ["path/one.ts", "path/two.py"]}
+\`\`\``;
+var REVIEW = `This is the review round: you now also see the files the committee asked for. Write:
+1. **Concerns**: most serious first, each citing path:line, with what the code shows and what it would take to be wrong.
+2. **Proposed questions** for the witness: each one specific, citing the code it is about, and naming the evidence the
+   witness must produce (a test run's output, logs, a design document, a diff, a measurement).
+End with a fenced json block, exactly in this shape, with at most ${QUESTIONS_PER_MEMBER} questions:
+\`\`\`json
+{"scope": "one paragraph: what the hearing should examine and why",
+ "questions": [{"ask": "the question", "cite": "path:line (or repo-wide)", "demand": "the evidence the witness must produce"}]}
+\`\`\``;
 
 // src/adapters.ts
 import { spawn } from "node:child_process";
@@ -455,10 +770,333 @@ function runnerSocketUrl(hubUrl) {
   return `${hubUrl.replace(/^http/, "ws")}/runner`;
 }
 
-// src/secrets.ts
-import { readFile as readFile3 } from "node:fs/promises";
+// src/repo.ts
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readdir, readFile as readFile3, rename, rm as rm3, stat, writeFile as writeFile2 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
-import { join as join4 } from "node:path";
+import { dirname as dirname2, join as join4 } from "node:path";
+import { Readable } from "node:stream";
+import { createGunzip } from "node:zlib";
+var REPO_LIMITS = {
+  compressedBytes: 60 * 1024 * 1024,
+  unpackedBytes: 400 * 1024 * 1024,
+  entries: 2e4,
+  fileBytes: 512 * 1024,
+  timeoutMs: 4 * 6e4,
+  /** Snapshots kept in the cache. */
+  keep: 10
+};
+var GENERATED = /* @__PURE__ */ new Set(["node_modules", "vendor", "dist", "build", "out", "target", ".next", ".nuxt", ".svelte-kit", "coverage", "__pycache__", ".venv", "venv", ".tox", ".gradle", "bower_components", ".terraform", ".git", ".cache", ".turbo", ".parcel-cache"]);
+var LOCKFILE = /^(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|Pipfile\.lock|uv\.lock|Gemfile\.lock|composer\.lock|go\.sum|mix\.lock|pubspec\.lock|Podfile\.lock|packages\.lock\.json|flake\.lock)$/;
+var BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|bmp|tiff?|psd|svgz|pdf|zip|gz|tgz|bz2|xz|7z|rar|jar|war|class|so|dylib|dll|exe|bin|o|a|lib|wasm|woff2?|ttf|otf|eot|mp[34]|mov|avi|webm|ogg|wav|flac|sqlite3?|db|pyc|pyo|parquet|npy|pkl|onnx|pt|ckpt|safetensors)$/i;
+function defaultCacheDir() {
+  return process.env.OC_REPO_CACHE || join4(homedir3(), ".cache", "open-counselor", "repos");
+}
+var ByteReader = class {
+  constructor(it, limit) {
+    this.it = it;
+    this.limit = limit;
+  }
+  it;
+  limit;
+  chunks = [];
+  size = 0;
+  total = 0;
+  async fill(n) {
+    while (this.size < n) {
+      const { value, done } = await this.it.next();
+      if (done) return false;
+      this.chunks.push(value);
+      this.size += value.length;
+      this.total += value.length;
+      if (this.total > this.limit) throw new Error(`the repository unpacks to more than ${Math.round(this.limit / 1024 / 1024)} MB`);
+    }
+    return true;
+  }
+  async read(n) {
+    if (!await this.fill(n)) return null;
+    const all = this.chunks.length === 1 ? this.chunks[0] : Buffer.concat(this.chunks);
+    const out = all.subarray(0, n);
+    const rest = all.subarray(n);
+    this.chunks = rest.length ? [rest] : [];
+    this.size = rest.length;
+    return out;
+  }
+  async skip(n) {
+    let left = n;
+    while (left > 0) {
+      const step = Math.min(left, 1024 * 1024);
+      if (!await this.read(step)) throw new Error("the archive ended early");
+      left -= step;
+    }
+  }
+};
+function octal(buf, start, len) {
+  const field = buf.subarray(start, start + len);
+  if (field[0] & 128) {
+    let n = 0;
+    for (let i = 1; i < field.length; i++) n = n * 256 + field[i];
+    return n;
+  }
+  const s = field.toString("latin1").replace(/\0.*$/s, "").trim();
+  return s ? parseInt(s, 8) : 0;
+}
+var cstr = (buf, start, len) => buf.subarray(start, start + len).toString("utf8").replace(/\0.*$/s, "");
+function paxRecords(data) {
+  const out = {};
+  let i = 0;
+  const text = data.toString("utf8");
+  while (i < text.length) {
+    const sp = text.indexOf(" ", i);
+    if (sp < 0) break;
+    const len = Number(text.slice(i, sp));
+    if (!len) break;
+    const record = text.slice(sp + 1, i + len - 1);
+    const eq = record.indexOf("=");
+    if (eq > 0) out[record.slice(0, eq)] = record.slice(eq + 1);
+    i += len;
+  }
+  return out;
+}
+async function* readTar(reader, maxData, global) {
+  let longName = null;
+  let pax = {};
+  for (; ; ) {
+    const header = await reader.read(512);
+    if (!header) return;
+    if (header.every((b) => b === 0)) return;
+    const size = octal(header, 124, 12);
+    const flag = String.fromCharCode(header[156] || 48);
+    const padded = Math.ceil(size / 512) * 512;
+    if (flag === "x" || flag === "g" || flag === "L") {
+      const body = await reader.read(padded);
+      if (!body) throw new Error("the archive ended early");
+      const data = body.subarray(0, size);
+      if (flag === "g") global(paxRecords(data));
+      else if (flag === "x") pax = paxRecords(data);
+      else longName = data.toString("utf8").replace(/\0.*$/s, "");
+      continue;
+    }
+    const prefix = cstr(header, 345, 155);
+    const name = pax.path ?? longName ?? (prefix ? `${prefix}/${cstr(header, 0, 100)}` : cstr(header, 0, 100));
+    longName = null;
+    pax = {};
+    const type = flag === "0" || flag === "7" ? "file" : flag === "5" ? "dir" : flag === "1" || flag === "2" ? "link" : "other";
+    if (type === "file" && size <= maxData) {
+      const body = await reader.read(padded);
+      if (!body) throw new Error("the archive ended early");
+      yield { path: name, type, size, data: body.subarray(0, size) };
+    } else {
+      await reader.skip(padded);
+      yield { path: name, type, size };
+    }
+  }
+}
+var snapshotDir = (store, repo, sha) => join4(store.root, repo.replace("/", "__"), `${sha}-r${REDACTOR_VERSION}`);
+function safePath(p) {
+  const clean = p.replace(/^\.?\//, "");
+  if (!clean || clean.length > 500 || /[\u0000-\u001f\\]/.test(clean)) return null;
+  const parts = clean.split("/");
+  if (parts.some((x) => x === ".." || x === "." || x === "")) return null;
+  return clean;
+}
+function classifyText(data) {
+  const head = data.subarray(0, 8e3);
+  if (head[0] === 255 && head[1] === 254 || head[0] === 254 && head[1] === 255) return { status: "not-utf8" };
+  if (head.includes(0)) return { status: "binary" };
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(data);
+  } catch {
+    return { status: "not-utf8" };
+  }
+  if (text.startsWith("version https://git-lfs.github.com/spec/v1")) return { status: "lfs-pointer" };
+  return { text: text.replace(/^﻿/, "") };
+}
+async function snapshotRepo(store, req, log = () => {
+}) {
+  if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(req.repo)) throw new Error("invalid repository name");
+  if (req.sha !== void 0 && !SHA.test(req.sha)) throw new Error("invalid commit sha");
+  if (req.ref !== void 0 && (!/^[A-Za-z0-9._/-]{1,200}$/.test(req.ref) || req.ref.includes(".."))) throw new Error("invalid ref");
+  if (req.sha) {
+    const cached = await loadManifest(store, req.repo, req.sha);
+    if (cached) return cached;
+  }
+  const target = req.sha ?? req.ref ?? "HEAD";
+  const url = `https://codeload.github.com/${req.repo}/tar.gz/${target.split("/").map(encodeURIComponent).join("/")}`;
+  const signal = AbortSignal.timeout(REPO_LIMITS.timeoutMs);
+  const res = await (store.fetchImpl ?? fetch)(url, { signal, redirect: "follow" });
+  if (res.status === 404) throw new Error(`github.com/${req.repo} isn't a public repository, or ${req.sha ? "that commit" : req.ref ? `ref "${req.ref}"` : "it"} doesn't exist`);
+  if (!res.ok || !res.body) throw new Error(`downloading github.com/${req.repo} failed: HTTP ${res.status}`);
+  const declared = Number(res.headers.get("content-length") ?? 0);
+  if (declared > REPO_LIMITS.compressedBytes) throw new Error(`the repository archive is ${Math.round(declared / 1024 / 1024)} MB; at most ${REPO_LIMITS.compressedBytes / 1024 / 1024} MB`);
+  let compressed = 0;
+  const source = Readable.fromWeb(res.body);
+  source.on("data", (c) => {
+    compressed += c.length;
+    if (compressed > REPO_LIMITS.compressedBytes) source.destroy(new Error(`the repository archive is over ${REPO_LIMITS.compressedBytes / 1024 / 1024} MB`));
+  });
+  const gunzip = source.pipe(createGunzip());
+  source.on("error", (err) => gunzip.destroy(err));
+  const reader = new ByteReader(gunzip[Symbol.asyncIterator](), REPO_LIMITS.unpackedBytes);
+  let sha = null;
+  const tmp = join4(store.root, `.tmp-${randomUUID()}`);
+  await mkdir(join4(tmp, "files"), { recursive: true, mode: 448 });
+  const entries = [];
+  const redactions = { total: 0, high: 0, possible: 0, lines: [] };
+  const withheld = [];
+  let truncated = false;
+  let hidden = 0;
+  try {
+    for await (const e of readTar(reader, REPO_LIMITS.fileBytes, (g) => {
+      if (g.comment && SHA.test(g.comment)) sha = g.comment;
+    })) {
+      if (e.type === "dir" || e.type === "other") continue;
+      const rel = safePath(e.path.split("/").slice(1).join("/"));
+      if (!rel) continue;
+      if (entries.length >= REPO_LIMITS.entries) {
+        truncated = true;
+        break;
+      }
+      const name = rel.split("/").pop();
+      const add = (status, extra = {}) => entries.push({ path: rel, bytes: e.size, status, ...extra });
+      if (e.type === "link") add("link");
+      else if (rel.split("/").some((seg) => GENERATED.has(seg))) add("generated");
+      else if (LOCKFILE.test(name)) add("lockfile");
+      else if (secretInPath(rel)) {
+        const shown = `${rel.includes("/") ? `${dirname2(rel)}/` : ""}[file name withheld ${++hidden}]`;
+        entries.push({ path: shown, bytes: e.size, status: "withheld", reason: "the file name looks like a secret" });
+        withheld.push({ path: shown, reason: "the file name looks like a secret" });
+      } else if (BINARY_EXT.test(name)) add("binary");
+      else if (!e.data) add("too-large");
+      else {
+        const kind = classifyText(e.data);
+        if ("status" in kind) {
+          add(kind.status);
+          continue;
+        }
+        if (name === ".gitmodules") {
+          for (const m of kind.text.matchAll(/^\s*path\s*=\s*(.+?)\s*$/gm)) {
+            const p = safePath(m[1]);
+            if (p) entries.push({ path: p, bytes: 0, status: "submodule" });
+          }
+        }
+        const scan = scanFile(rel, kind.text);
+        for (const h of scan.hits) {
+          redactions.total++;
+          if (isHighConfidence(h.kinds)) redactions.high++;
+          else redactions.possible++;
+          if (redactions.lines.length < SNAPSHOT_LIMITS.listed) redactions.lines.push({ path: rel, line: h.line, kinds: h.kinds });
+        }
+        if (scan.withheld) {
+          add("withheld", { reason: scan.withheld, ...scan.keys ? { keys: scan.keys } : {} });
+          if (withheld.length < SNAPSHOT_LIMITS.listed) withheld.push({ path: rel, reason: scan.withheld, ...scan.keys ? { keys: scan.keys } : {} });
+          continue;
+        }
+        const text = scan.text;
+        const file = join4(tmp, "files", rel);
+        await mkdir(dirname2(file), { recursive: true });
+        await writeFile2(file, text);
+        add("text", { lines: text.split("\n").length });
+      }
+    }
+    if (!sha) throw new Error("the archive doesn't say which commit it is");
+    if (req.sha && sha !== req.sha) throw new Error(`GitHub served commit ${sha}, not the pinned ${req.sha}`);
+    const coverage = {};
+    for (const e of entries) coverage[e.status] = (coverage[e.status] ?? 0) + 1;
+    const manifest = {
+      summary: { repo: req.repo, ref: req.ref ?? null, sha, redactor: REDACTOR_VERSION, fetchedAt: (/* @__PURE__ */ new Date()).toISOString(), coverage, entries: entries.length, truncated, redactions, withheld },
+      entries
+    };
+    await writeFile2(join4(tmp, "manifest.json"), JSON.stringify(manifest));
+    const dir = snapshotDir(store, req.repo, sha);
+    await mkdir(dirname2(dir), { recursive: true, mode: 448 });
+    await rm3(dir, { recursive: true, force: true });
+    await rename(tmp, dir);
+    log(`snapshot ${req.repo}@${sha.slice(0, 12)}: ${entries.length} entries, ${redactions.total} line(s) redacted (${redactions.high} high-confidence), ${withheld.length} file(s) withheld`);
+    await prune(store);
+    return manifest;
+  } catch (err) {
+    source.destroy();
+    await rm3(tmp, { recursive: true, force: true });
+    throw err;
+  }
+}
+async function loadManifest(store, repo, sha) {
+  try {
+    return JSON.parse(await readFile3(join4(snapshotDir(store, repo, sha), "manifest.json"), "utf8"));
+  } catch {
+    return null;
+  }
+}
+async function prune(store) {
+  const dirs = [];
+  for (const repo of await readdir(store.root).catch(() => [])) {
+    if (repo.startsWith(".tmp-")) continue;
+    for (const snap of await readdir(join4(store.root, repo)).catch(() => [])) {
+      const path = join4(store.root, repo, snap);
+      dirs.push({ path, at: (await stat(path).catch(() => null))?.mtimeMs ?? 0 });
+    }
+  }
+  dirs.sort((a, b) => b.at - a.at);
+  for (const d of dirs.slice(REPO_LIMITS.keep)) await rm3(d.path, { recursive: true, force: true });
+}
+async function readSnapshotFile(store, repo, sha, path) {
+  const p = safePath(path);
+  if (!p) return void 0;
+  return readFile3(join4(snapshotDir(store, repo, sha), "files", p), "utf8").catch(() => void 0);
+}
+async function snapshotWithDigest(store, req, log) {
+  const m = await snapshotRepo(store, req, log);
+  const texts = /* @__PURE__ */ new Map();
+  for (const e of m.entries) {
+    if (e.status !== "text") continue;
+    const t = await readSnapshotFile(store, req.repo, m.summary.sha, e.path);
+    if (t !== void 0) texts.set(e.path, t);
+  }
+  const { text, files } = buildDigest({ summary: m.summary, entries: m.entries, read: (p) => texts.get(p), focus: req.focus, budget: Math.min(req.digestChars, 2e5) });
+  return {
+    summary: { ...m.summary, digest: { chars: text.length, sha256: createHash("sha256").update(text).digest("hex"), files: files.length } },
+    digest: text,
+    paths: m.entries.filter((e) => e.status === "text").map((e) => e.path).slice(0, SNAPSHOT_PATHS),
+    shown: files
+  };
+}
+async function snapshotFiles(store, req, log) {
+  const m = await snapshotRepo(store, { repo: req.repo, sha: req.sha }, log);
+  const byPath = new Map(m.entries.map((e) => [e.path, e]));
+  const out = [];
+  let used = 0;
+  for (const path of req.paths.slice(0, SNAPSHOT_LIMITS.exhibitFiles)) {
+    const e = byPath.get(path);
+    if (!e) {
+      out.push({ path, withheld: "not in the snapshot" });
+      continue;
+    }
+    if (e.status !== "text") {
+      out.push({ path, withheld: e.status === "withheld" ? `withheld: ${e.reason}` : STATUS_LABEL[e.status] });
+      continue;
+    }
+    const text = await readSnapshotFile(store, req.repo, m.summary.sha, path);
+    if (text === void 0) {
+      out.push({ path, withheld: "missing from the runner's copy" });
+      continue;
+    }
+    const cut = text.split("\n").slice(0, SNAPSHOT_LIMITS.fileLines).join("\n");
+    if (used + cut.length > req.maxChars) {
+      out.push({ path, withheld: "left out: the files asked for exceed what one round can show" });
+      continue;
+    }
+    used += cut.length;
+    out.push({ path, text: cut });
+  }
+  return out;
+}
+
+// src/secrets.ts
+import { readFile as readFile4 } from "node:fs/promises";
+import { homedir as homedir4 } from "node:os";
+import { join as join5 } from "node:path";
 var DEFAULT_CREDENTIAL_FILES = [
   ".codex/auth.json",
   ".gemini/oauth_creds.json",
@@ -476,11 +1114,11 @@ function collectStrings(value, out) {
     for (const v of Object.values(value)) collectStrings(v, out);
   }
 }
-async function loadSecrets(extra = [], files = DEFAULT_CREDENTIAL_FILES, home = homedir3()) {
+async function loadSecrets(extra = [], files = DEFAULT_CREDENTIAL_FILES, home = homedir4()) {
   const found = new Set(extra.filter((s) => s && s.length >= MIN_SECRET_LENGTH));
   for (const rel of files) {
     try {
-      const text = await readFile3(join4(home, rel), "utf8");
+      const text = await readFile4(join5(home, rel), "utf8");
       try {
         collectStrings(JSON.parse(text), found);
       } catch {
@@ -498,7 +1136,7 @@ function scrub(text, secrets) {
 }
 
 // src/runner.ts
-var RUNNER_VERSION = "0.4.3";
+var RUNNER_VERSION = "0.5.0";
 var REFRESH_MS = 10 * 6e4;
 var PING_MS = 25e3;
 var MAX_BACKOFF_MS = 6e4;
@@ -527,6 +1165,8 @@ var Runner = class {
   refreshTimer = null;
   refreshing = null;
   loginsRunning = /* @__PURE__ */ new Set();
+  /** Repository jobs run one at a time, beside turns. */
+  repoChain = Promise.resolve();
   log(msg) {
     (this.opts.log ?? ((m) => console.log(`${(/* @__PURE__ */ new Date()).toISOString()} ${m}`)))(msg);
   }
@@ -609,7 +1249,8 @@ var Runner = class {
         protocol: RUNNER_PROTOCOL_VERSION,
         token: this.opts.token,
         version: RUNNER_VERSION,
-        clis: this.clis
+        clis: this.clis,
+        features: ["repo"]
       };
       ws.send(JSON.stringify(hello));
       this.pingTimer = setInterval(() => this.send({ type: "ping" }), PING_MS);
@@ -635,6 +1276,8 @@ var Runner = class {
         void this.login(msg);
       } else if (msg.type === "refresh") {
         void this.refresh();
+      } else if (msg.type === "repo_snapshot" || msg.type === "repo_files") {
+        this.repoChain = this.repoChain.then(() => this.repoJob(msg));
       }
     });
     ws.addEventListener("close", (event) => {
@@ -720,6 +1363,26 @@ var Runner = class {
       const error = scrub(err instanceof Error ? err.message : String(err), secrets);
       this.send({ type: "result", turnId: turn.turnId, ok: false, error });
       this.log(`turn ${turn.turnId.slice(0, 8)} failed: ${error.split("\n")[0]}`);
+    }
+  }
+  async repoJob(msg) {
+    const store = this.opts.repo ?? { root: defaultCacheDir() };
+    const log = (m) => this.log(`repo ${msg.jobId.slice(0, 8)}: ${m}`);
+    const secrets = await loadSecrets([this.opts.token]);
+    try {
+      if (msg.type === "repo_snapshot") {
+        log(`snapshot of ${msg.repo}${msg.sha ? `@${msg.sha.slice(0, 12)}` : msg.ref ? ` (${msg.ref})` : ""}`);
+        const snapshot = await snapshotWithDigest(store, { repo: msg.repo, ref: msg.ref, sha: msg.sha, focus: msg.focus, digestChars: msg.digestChars }, log);
+        this.send({ type: "repo_result", jobId: msg.jobId, ok: true, snapshot: { ...snapshot, digest: scrub(snapshot.digest, secrets) } });
+      } else {
+        log(`${msg.paths.length} file(s) of ${msg.repo}@${msg.sha.slice(0, 12)}`);
+        const files = await snapshotFiles(store, { repo: msg.repo, sha: msg.sha, paths: msg.paths, maxChars: msg.maxChars }, log);
+        this.send({ type: "repo_result", jobId: msg.jobId, ok: true, files: files.map((f) => f.text === void 0 ? f : { ...f, text: scrub(f.text, secrets) }) });
+      }
+    } catch (err) {
+      const error = scrub(err instanceof Error ? err.message : String(err), secrets).slice(0, 1e3);
+      log(`failed: ${error}`);
+      this.send({ type: "repo_result", jobId: msg.jobId, ok: false, error });
     }
   }
 };

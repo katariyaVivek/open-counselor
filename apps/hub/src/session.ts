@@ -1,23 +1,31 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   attachImages,
+  citedPaths,
   countImages,
+  draftSubpoena,
   followUpMessages,
   followUpSynthesisMessages,
   HEARING_MAX_ROUNDS,
   hearingChairMessages,
   hearingMemberMessages,
+  inquiryChairMessages,
+  inquiryMemberMessages,
   MAX_ROUNDS,
   opinionMessages,
   packImages,
   parseBallot,
   redact,
   reportFindings,
+  requestedFiles,
   roundQuestions,
+  SNAPSHOT_LIMITS,
   synthesisMessages,
   tallyVotes,
   withoutImages,
   type HearingBrief,
+  type InquiryBrief,
+  type RepoFile,
   type HearingRound,
   type Testimony,
   type CaseBrief,
@@ -31,8 +39,10 @@ import {
   type TurnRecord,
 } from "@open-counselor/core";
 import { findCounselor, type CounselorSpec } from "./counselors/registry.js";
+import { runnerHub } from "./counselors/runner.js";
 import type { HubEnv } from "./env.js";
 import { listTurns, recordCounselor, recordEvent, recordFollowUp, recordTurn } from "./ledger.js";
+import { recordInquiryEvent } from "./inquiries.js";
 import { isPaused } from "./limits.js";
 import { recordQuestions, recordReport, recordTestimony } from "./oversight.js";
 
@@ -70,7 +80,36 @@ export interface SessionState {
   cleanupAt?: number;
   /** Set when this session is an oversight hearing. */
   hearing?: HearingState;
+  /** Set when this session is an inquiry: the committee drafting a subpoena from a repository. */
+  inquiry?: InquiryState;
 }
+
+/**
+ * An inquiry's stages: the runner's snapshot of the repository, then round 1
+ * (survey: members read the digest and ask for files) and round 2 (review:
+ * members propose questions), then the chair's draft.
+ */
+export interface InquiryState {
+  project: string;
+  witness: string;
+  repo: string;
+  ref?: string;
+  concerns?: string;
+  stage: "snapshot" | "survey" | "review";
+  /** The commit, once the snapshot is in. */
+  sha?: string;
+}
+
+/** Repository evidence as a hearing or an inquiry shows it; kept in chunked storage, not in the state. */
+export interface RepoEvidence {
+  repo: string;
+  sha: string;
+  digest: string;
+  exhibits?: RepoFile[];
+}
+
+/** No runner able to read repositories: wait this long before trying again. */
+const SNAPSHOT_RETRY_MS = 60_000;
 
 export interface HearingState {
   /** Without its pack (stored with round 1's). */
@@ -116,6 +155,8 @@ export interface StartInput {
   specs?: Record<string, CounselorSpec>;
   /** Makes this session an oversight hearing; its pack goes in `pack`. */
   hearing?: Omit<HearingBrief, "pack">;
+  /** Makes this session an inquiry. */
+  inquiry?: Omit<InquiryState, "stage" | "sha">;
 }
 
 /**
@@ -127,10 +168,13 @@ export class CouncilSession extends DurableObject<HubEnv> {
   async start(input: StartInput): Promise<void> {
     const existing = await this.ctx.storage.get<SessionState>("state");
     if (existing) return; // idempotent
-    const { pack, hearing, ...rest } = input;
+    const { pack, hearing, inquiry, ...rest } = input;
+    // Repository evidence is large: it goes in chunked storage, not the state.
+    const { repo: repoEvidence, ...hearingBrief } = hearing ?? ({} as Omit<HearingBrief, "pack">);
     const state: SessionState = {
       ...rest,
-      ...(hearing ? { hearing: { brief: { ...hearing, pack: undefined } as HearingState["brief"], rounds: [{ round: 1, questions: [], final: false }] } } : {}),
+      ...(hearing ? { hearing: { brief: { ...hearingBrief, pack: undefined } as HearingState["brief"], rounds: [{ round: 1, questions: [], final: false }] } } : {}),
+      ...(inquiry ? { inquiry: { ...inquiry, stage: "snapshot" as const } } : {}),
       brief: { ...rest.brief, pack: undefined },
       convened: rest.council,
       phase: "opinions",
@@ -140,6 +184,7 @@ export class CouncilSession extends DurableObject<HubEnv> {
       packRounds: [],
     };
     if (pack) await this.savePack(state, 1, pack);
+    if (repoEvidence) await this.saveBlob("ev:hearing", repoEvidence);
     await this.ctx.storage.put("state", state);
     await recordEvent(this.env.DB, input.sessionId, "started");
     await this.ctx.storage.setAlarm(Date.now());
@@ -301,8 +346,113 @@ export class CouncilSession extends DurableObject<HubEnv> {
       return;
     }
 
+    if (state.inquiry?.stage === "snapshot") {
+      await this.runSnapshot(state);
+      return;
+    }
     if (state.phase === "opinions") await this.runOpinions(state);
     if (state.phase === "synthesis") await this.runSynthesis(state);
+  }
+
+  /** JSON values too large for one storage value, in chunks; the count goes in last. */
+  private async saveBlob(key: string, value: unknown): Promise<void> {
+    const json = JSON.stringify(value);
+    const chunks: Array<[string, string]> = [];
+    for (let i = 0, n = 0; i < json.length; i += PACK_CHUNK, n++) chunks.push([`${key}:${n}`, json.slice(i, i + PACK_CHUNK)]);
+    for (let i = 0; i < chunks.length; i += STORAGE_BATCH) await this.ctx.storage.put(Object.fromEntries(chunks.slice(i, i + STORAGE_BATCH)));
+    await this.ctx.storage.put(`${key}:count`, chunks.length);
+  }
+
+  private async loadBlob<T>(key: string): Promise<T | undefined> {
+    const count = await this.ctx.storage.get<number>(`${key}:count`);
+    if (!count) return undefined;
+    const keys = Array.from({ length: count }, (_, i) => `${key}:${i}`);
+    const parts = new Map<string, string>();
+    for (let i = 0; i < keys.length; i += STORAGE_BATCH) {
+      for (const [k, v] of await this.ctx.storage.get<string>(keys.slice(i, i + STORAGE_BATCH))) parts.set(k, v);
+    }
+    return JSON.parse(keys.map((k) => parts.get(k) ?? "").join("")) as T;
+  }
+
+  /**
+   * An inquiry's repository evidence, for the hearing its subpoena leads to:
+   * the same digest at the same commit, and the files the committee read,
+   * those the draft cites first.
+   */
+  async evidence(questions: Array<{ cite?: string }> = []): Promise<RepoEvidence | null> {
+    const state = await this.ctx.storage.get<SessionState>("state");
+    const inq = state?.inquiry;
+    if (!inq?.sha) return null;
+    const digest = await this.loadBlob<string>("ev:digest");
+    if (digest === undefined) return null;
+    const cited = citedPaths(questions, new Set((await this.loadBlob<string[]>("ev:paths")) ?? []));
+    const all = (await this.loadBlob<RepoFile[]>("ev:exhibits")) ?? [];
+    const first = new Set(cited);
+    const ordered = [...all.filter((f) => first.has(f.path)), ...all.filter((f) => !first.has(f.path))];
+    const exhibits: RepoFile[] = [];
+    let used = 0;
+    for (const f of ordered) {
+      if (!f.text) continue;
+      if (used + f.text.length > SNAPSHOT_LIMITS.exhibitChars) continue;
+      used += f.text.length;
+      exhibits.push(f);
+    }
+    return { repo: inq.repo, sha: inq.sha, digest, exhibits };
+  }
+
+  /** The runner fetches and scans the repository; the digest is kept here, the summary goes to the ledger. */
+  private async runSnapshot(state: SessionState): Promise<void> {
+    const inq = state.inquiry!;
+    const result = await runnerHub(this.env).repoJob({
+      kind: "snapshot",
+      repo: inq.repo,
+      ref: inq.ref,
+      focus: inq.concerns,
+      digestChars: SNAPSHOT_LIMITS.digestChars,
+    });
+    if (!result.ok || !result.snapshot) {
+      const error = result.ok ? "the runner sent no snapshot" : result.error;
+      if (/^no runner/.test(error) && state.attempts < MAX_ATTEMPTS) {
+        await this.ctx.storage.setAlarm(Date.now() + SNAPSHOT_RETRY_MS);
+        return;
+      }
+      await this.finish(state, "failed", `repository snapshot failed: ${redact(error).text.slice(0, 500)}`);
+      return;
+    }
+    const { summary, digest, paths, shown } = result.snapshot;
+    // The hub's own hash of what the committee reads, not the runner's.
+    const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(digest)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    summary.digest = { ...summary.digest, chars: digest.length, sha256: hash };
+    await this.saveBlob("ev:digest", digest);
+    await this.saveBlob("ev:paths", paths);
+    await this.saveBlob("ev:shown", shown);
+    await recordInquiryEvent(this.env.DB, state.sessionId, "snapshot", summary);
+    inq.sha = summary.sha;
+    inq.stage = "survey";
+    state.attempts = 0;
+    await this.ctx.storage.put("state", state);
+    const r = summary.redactions;
+    await recordEvent(
+      this.env.DB,
+      state.sessionId,
+      "snapshot",
+      `github.com/${inq.repo}@${summary.sha.slice(0, 12)}: ${summary.entries} entries; ${r.total} line(s) hidden as possible secrets (${r.high} high-confidence), ${summary.withheld.length} file(s) withheld`,
+    );
+    await this.ctx.storage.setAlarm(Date.now());
+  }
+
+  /** What inquiry members read: the digest, and in the review round the files they asked for. */
+  private async inquiryBrief(state: SessionState): Promise<InquiryBrief> {
+    const inq = state.inquiry!;
+    return {
+      project: inq.project,
+      witness: inq.witness,
+      repo: inq.repo,
+      sha: inq.sha!,
+      concerns: inq.concerns,
+      digest: (await this.loadBlob<string>("ev:digest")) ?? "(the repository digest is missing)",
+      exhibits: inq.stage === "review" ? await this.loadBlob<RepoFile[]>("ev:exhibits") : undefined,
+    };
   }
 
   /**
@@ -381,7 +531,12 @@ export class CouncilSession extends DurableObject<HubEnv> {
     const pending = state.council.filter((id) => !state.answered.includes(id));
     const { brief, followUps, packLost } = await this.loadRounds(state);
     let messagesFor: (id: string) => ChatMessage[];
-    if (state.hearing) {
+    if (state.inquiry) {
+      const ibrief = await this.inquiryBrief(state);
+      const turns = round > 1 ? await listTurns(this.env.DB, state.sessionId) : [];
+      const ownLast = (id: string) => turns.filter((t) => t.round < round && t.kind === "opinion" && t.counselorId === id).at(-1)?.content ?? null;
+      messagesFor = (id) => inquiryMemberMessages(ibrief, round, ownLast(id));
+    } else if (state.hearing) {
       const { hbrief, rounds } = await this.hearingRecord(state);
       const final = !!rounds.at(-1)?.final;
       const turns = round > 1 ? await listTurns(this.env.DB, state.sessionId) : [];
@@ -432,7 +587,9 @@ export class CouncilSession extends DurableObject<HubEnv> {
       }),
     );
 
-    const label = state.hearing
+    const label = state.inquiry
+      ? `round ${round}: ${round === 1 ? "survey of the repository" : "review and proposed questions"}`
+      : state.hearing
       ? `round ${round}: committee ${round === 1 ? "questions on the opening statement" : "assessment of testimony"}`
       : round === 1 ? "round 1: independent opinions" : `round ${round}: follow-up opinions`;
     await recordEvent(this.env.DB, state.sessionId, "round_completed", label);
@@ -444,7 +601,7 @@ export class CouncilSession extends DurableObject<HubEnv> {
   private async hearingRecord(state: SessionState): Promise<{ hbrief: HearingBrief; rounds: HearingRound[] }> {
     const h = state.hearing!;
     const pack = (r: number) => ((state.packRounds ?? []).includes(r) || r === 1 ? this.loadPack(r) : Promise.resolve(undefined));
-    const hbrief: HearingBrief = { ...h.brief, pack: await pack(1) };
+    const hbrief: HearingBrief = { ...h.brief, pack: await pack(1), repo: await this.loadBlob<RepoEvidence>("ev:hearing") };
     const rounds = await Promise.all(
       h.rounds.map(async (r) => (r.testimony ? { ...r, testimony: { ...r.testimony, pack: await pack(r.round) } } : r)),
     );
@@ -509,7 +666,7 @@ export class CouncilSession extends DurableObject<HubEnv> {
       return;
     }
 
-    const first = h.rounds.reduce((n, r) => n + r.questions.length, 0) + 1;
+    const first = h.rounds.reduce((n, r) => n + r.questions.length, 0) + (h.brief.subpoenaQuestions?.length ?? 0) + 1;
     const questions = roundQuestions(chair, members, first);
     await recordQuestions(this.env.DB, state.sessionId, round, questions);
     current.questions = questions;
@@ -525,7 +682,90 @@ export class CouncilSession extends DurableObject<HubEnv> {
     );
   }
 
+  /**
+   * After the survey: fetch the files the committee asked for and start the
+   * review round. After the review: the chair consolidates the proposed
+   * questions into the draft subpoena, which the owner reads before serving.
+   */
+  private async runInquirySynthesis(state: SessionState): Promise<void> {
+    const inq = state.inquiry!;
+    const round = state.round ?? 1;
+    const rank = (id: string) => state.council.indexOf(id);
+    const turns = await listTurns(this.env.DB, state.sessionId);
+    const opinions = turns.filter((t) => t.round === round && t.kind === "opinion").sort((a, b) => rank(a.counselorId) - rank(b.counselorId));
+    const members = opinions.map((o) => ({ counselorId: o.counselorId, text: o.content }));
+    if (!members.length) {
+      await this.finish(state, "failed", `round ${round}: no committee member answered`);
+      return;
+    }
+
+    if (round === 1) {
+      const known = new Set((await this.loadBlob<string[]>("ev:paths")) ?? []);
+      const shown = new Set((await this.loadBlob<string[]>("ev:shown")) ?? []);
+      const paths = requestedFiles(members, known, shown);
+      let exhibits: RepoFile[] = [];
+      let note = paths.length ? `The committee asked for ${paths.length} file(s): ${paths.join(", ")}` : "The committee asked for no further files.";
+      if (paths.length) {
+        const r = await runnerHub(this.env).repoJob({ kind: "files", repo: inq.repo, sha: inq.sha!, paths, maxChars: SNAPSHOT_LIMITS.exhibitChars });
+        if (r.ok) exhibits = r.files ?? [];
+        else note += `. They couldn't be fetched (${redact(r.error).text.slice(0, 300)}), so the review goes on without them.`;
+      }
+      await this.saveBlob("ev:exhibits", exhibits);
+      const convened = state.convened ?? state.council;
+      try {
+        await recordFollowUp(this.env.DB, {
+          sessionId: state.sessionId,
+          round: 2,
+          seeker: "owner",
+          followUp: { round: 2, notes: note, question: "Review: propose the questions the witness must answer" },
+          redactions: [],
+          manifest: null,
+          council: convened,
+        });
+      } catch {
+        // already recorded by an earlier attempt
+      }
+      Object.assign(state, { round: 2, council: convened, phase: "opinions", answered: [], attempts: 0 } satisfies Partial<SessionState>);
+      inq.stage = "review";
+      await this.ctx.storage.put("state", state);
+      await recordEvent(this.env.DB, state.sessionId, "follow_up", `round 2: review${paths.length ? ` with ${exhibits.filter((f) => f.text).length} of ${paths.length} requested file(s)` : ""}`);
+      await this.ctx.storage.setAlarm(Date.now());
+      return;
+    }
+
+    let chair: { counselorId: string; text: string } | null = null;
+    const recorded = turns.find((t) => t.round === round && t.kind === "synthesis");
+    if (recorded) chair = { counselorId: recorded.counselorId, text: recorded.content };
+    else if (members.length > 1) {
+      const messages = inquiryChairMessages(await this.inquiryBrief(state), members);
+      const errors: string[] = [];
+      for (const op of opinions) {
+        const counselor = await findCounselor(this.env, op.counselorId, state.specs?.[op.counselorId]);
+        if (!counselor) continue;
+        try {
+          const reply = await this.ask(counselor, messages, state.sessionId);
+          const text = redact(reply.text).text;
+          await recordTurn(this.env.DB, { sessionId: state.sessionId, round, counselorId: counselor.id, kind: "synthesis", content: text, model: reply.model, usage: reply.usage ?? null });
+          chair = { counselorId: counselor.id, text };
+          break;
+        } catch (err) {
+          errors.push(`${counselor.id}: ${errorMessage(err)}`);
+        }
+      }
+      if (!chair) {
+        await recordTurn(this.env.DB, { sessionId: state.sessionId, round, counselorId: "chair", kind: "error", content: `chair failed: ${errors.join("; ")}`, model: null, usage: null });
+      }
+    }
+    const fallback = inq.concerns
+      ? `Examine ${inq.project} (github.com/${inq.repo}) on the owner's concerns: ${inq.concerns}`
+      : `Examine ${inq.project} (github.com/${inq.repo}): what is wrong, risky, unsupported or hidden in it.`;
+    const draft = draftSubpoena(chair, members, fallback.slice(0, 4_000));
+    await recordInquiryEvent(this.env.DB, state.sessionId, "drafted", draft);
+    await this.finish(state, "done", `draft subpoena: ${draft.questions.length} question(s); awaiting the owner`);
+  }
+
   private async runSynthesis(state: SessionState): Promise<void> {
+    if (state.inquiry) return this.runInquirySynthesis(state);
     if (state.hearing) return this.runHearingSynthesis(state);
     const round = state.round ?? 1;
     // Council order is preference order (strongest first), so the moderator is

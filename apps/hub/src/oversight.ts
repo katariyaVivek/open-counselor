@@ -1,4 +1,4 @@
-import type { Finding, HearingQuestion, Sanction, Severity, Tally, TestimonyAnswer } from "@open-counselor/core";
+import type { DraftQuestion, Finding, HearingQuestion, Sanction, Severity, Tally, TestimonyAnswer } from "@open-counselor/core";
 import { SANCTION_LABEL } from "@open-counselor/core";
 import { recordConfigEvent } from "./config-store.js";
 import { checkRound, isPaused, PAUSED_ERROR } from "./limits.js";
@@ -32,6 +32,13 @@ export interface SubpoenaInfo {
   hearingId: string | null;
   reported: boolean;
   hearingFailed: boolean;
+  /** Set when an inquiry drafted it from a repository. */
+  inquiryId: string | null;
+  repo: string | null;
+  sha: string | null;
+  concerns: string | null;
+  /** The questions the witness answers with its opening statement (Q1..Qn). */
+  questions: DraftQuestion[];
 }
 
 /** Still binding: not cancelled, and its hearing (if opened) has neither filed a report nor failed. */
@@ -39,13 +46,26 @@ export const outstanding = (s: SubpoenaInfo) => !s.cancelledAt && !s.reported &&
 
 export const overdue = (s: SubpoenaInfo, at = Date.now()) => outstanding(s) && !s.hearingId && !!s.deadline && Date.parse(s.deadline) < at;
 
-export async function createSubpoena(db: D1Database, s: { witness: string; project: string; scope: string; deadline: string | null }): Promise<string> {
+export interface NewSubpoena {
+  witness: string;
+  project: string;
+  scope: string;
+  deadline: string | null;
+  inquiry?: { id: string; repo: string; sha: string; concerns: string | null; questions: DraftQuestion[] };
+}
+
+/** The insert, for batching with other writes (an inquiry's "served" event). */
+export function subpoenaInsert(db: D1Database, id: string, s: NewSubpoena): D1PreparedStatement {
+  const q = s.inquiry;
+  return db
+    .prepare("INSERT INTO subpoenas (id, created_at, witness, project, scope, deadline, inquiry_id, repo, sha, concerns, questions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, now(), s.witness, s.project, s.scope, s.deadline, q?.id ?? null, q?.repo ?? null, q?.sha ?? null, q?.concerns ?? null, q ? JSON.stringify(q.questions) : null);
+}
+
+export async function createSubpoena(db: D1Database, s: NewSubpoena): Promise<string> {
   const id = uuid();
-  await db
-    .prepare("INSERT INTO subpoenas (id, created_at, witness, project, scope, deadline) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(id, now(), s.witness, s.project, s.scope, s.deadline)
-    .run();
-  await recordConfigEvent(db, "subpoena_issued", id, { witness: s.witness, project: s.project });
+  await subpoenaInsert(db, id, s).run();
+  await recordConfigEvent(db, "subpoena_issued", id, { witness: s.witness, project: s.project, ...(s.inquiry ? { repo: s.inquiry.repo, sha: s.inquiry.sha } : {}) });
   return id;
 }
 
@@ -76,6 +96,7 @@ const SUBPOENA_SELECT = `
 type SubpoenaRow = {
   id: string; witness: string; project: string; scope: string; deadline: string | null; created_at: string;
   served_at: string | null; cancelled_at: string | null; hearing_id: string | null; reported: number | null; last_event: string | null;
+  inquiry_id: string | null; repo: string | null; sha: string | null; concerns: string | null; questions: string | null;
 };
 
 const toSubpoena = (r: SubpoenaRow): SubpoenaInfo => ({
@@ -90,6 +111,11 @@ const toSubpoena = (r: SubpoenaRow): SubpoenaInfo => ({
   hearingId: r.hearing_id,
   reported: !!r.reported,
   hearingFailed: r.last_event === "failed",
+  inquiryId: r.inquiry_id,
+  repo: r.repo,
+  sha: r.sha,
+  concerns: r.concerns,
+  questions: r.questions ? (JSON.parse(r.questions) as DraftQuestion[]) : [],
 });
 
 export async function listSubpoenas(db: D1Database, opts: { witness?: string; limit?: number } = {}): Promise<SubpoenaInfo[]> {
@@ -168,18 +194,18 @@ export async function recordQuestions(db: D1Database, hearingId: string, round: 
   await db.batch(
     qs.map((q) =>
       db
-        .prepare("INSERT OR IGNORE INTO hearing_questions (id, hearing_id, round, qid, ask, demand, members, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(`${hearingId}:${q.id}`, hearingId, round, q.id, q.ask, q.demand ?? null, JSON.stringify(q.from), now()),
+        .prepare("INSERT OR IGNORE INTO hearing_questions (id, hearing_id, round, qid, ask, demand, members, created_at, cite) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(`${hearingId}:${q.id}`, hearingId, round, q.id, q.ask, q.demand ?? null, JSON.stringify(q.from), now(), q.cite ?? null),
     ),
   );
 }
 
 export async function listQuestions(db: D1Database, hearingId: string): Promise<Array<HearingQuestion & { round: number }>> {
   const { results } = await db
-    .prepare("SELECT round, qid, ask, demand, members FROM hearing_questions WHERE hearing_id = ? ORDER BY round, CAST(substr(qid, 2) AS INTEGER)")
+    .prepare("SELECT round, qid, ask, demand, members, cite FROM hearing_questions WHERE hearing_id = ? ORDER BY round, CAST(substr(qid, 2) AS INTEGER)")
     .bind(hearingId)
-    .all<{ round: number; qid: string; ask: string; demand: string | null; members: string }>();
-  return results.map((r) => ({ round: r.round, id: r.qid, ask: r.ask, demand: r.demand ?? undefined, from: JSON.parse(r.members) }));
+    .all<{ round: number; qid: string; ask: string; demand: string | null; members: string; cite: string | null }>();
+  return results.map((r) => ({ round: r.round, id: r.qid, ask: r.ask, demand: r.demand ?? undefined, cite: r.cite ?? undefined, from: JSON.parse(r.members) }));
 }
 
 export async function recordTestimony(db: D1Database, hearingId: string, round: number, answers: TestimonyAnswer[]): Promise<void> {
@@ -398,7 +424,10 @@ export async function oversightStatus(db: D1Database, seeker: string) {
   const due = subpoenas.filter(outstanding);
   const inForce = sanctions.filter((s) => s.status === "confirmed" || s.status === "proposed");
   return {
-    subpoenas: due.map((s) => ({ id: s.id, project: s.project, scope: s.scope, deadline: s.deadline, hearing_id: s.hearingId, served: !!s.servedAt })),
+    subpoenas: due.map((s) => ({
+      id: s.id, project: s.project, scope: s.scope, deadline: s.deadline, hearing_id: s.hearingId, served: !!s.servedAt,
+      repo: s.repo ? `${s.repo}@${s.sha}` : null, questions: s.questions.length,
+    })),
     open_findings: findings.slice(0, 5).map((f) => ({ id: findingRef(f), severity: f.severity, title: f.title.slice(0, 120), status: f.status, hearing_id: f.hearingId })),
     open_findings_total: findings.length,
     sanctions: inForce.map((s) => ({ level: s.level, status: s.status, hearing_id: s.hearingId })),
@@ -411,8 +440,13 @@ export function oversightNotice(o: OversightStatus): string | null {
   const lines: string[] = [];
   for (const s of o.subpoenas) {
     lines.push(
-      `SUBPOENA: the owner orders you to testify about ${s.project} (scope: ${s.scope.slice(0, 300)})${s.deadline ? ` by ${s.deadline.slice(0, 10)}` : ""}. ` +
-        (s.hearing_id ? `Your hearing ${s.hearing_id} is under way: call get_hearing, then testify.` : `Call open_hearing with subpoena_id "${s.id}".`) +
+      `SUBPOENA: the owner orders you to testify about ${s.project} (scope: ${s.scope.slice(0, 300)})${s.deadline ? ` by ${s.deadline.slice(0, 10)}` : ""}.` +
+        (s.repo ? ` The committee examined github.com/${s.repo} and drafted ${s.questions} question(s).` : "") +
+        (s.hearing_id
+          ? ` Your hearing ${s.hearing_id} is under way: call get_hearing, then testify.`
+          : s.questions
+            ? ` Call get_hearing (no arguments) to read the questions, then open_hearing with subpoena_id "${s.id}", your opening statement and an answer to each.`
+            : ` Call open_hearing with subpoena_id "${s.id}".`) +
         " convene and follow_up are refused until the committee reports.",
     );
   }

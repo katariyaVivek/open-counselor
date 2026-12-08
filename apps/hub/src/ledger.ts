@@ -45,7 +45,7 @@ export async function recordSession(
     .run();
 }
 
-export type SessionEvent = "started" | "round_completed" | "follow_up" | "media_skipped" | "done" | "failed";
+export type SessionEvent = "started" | "snapshot" | "round_completed" | "follow_up" | "media_skipped" | "done" | "failed";
 
 export type ListStatus = "running" | "done" | "failed";
 

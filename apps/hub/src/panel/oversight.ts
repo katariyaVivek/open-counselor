@@ -1,5 +1,7 @@
-import { SANCTION_LABEL, type Severity, type TurnRecord } from "@open-counselor/core";
+import { parseRepoUrl, repoSlug, SANCTION_LABEL, STATUS_LABEL, type FileStatus, type HearingQuestion, type Severity, type TestimonyAnswer, type TurnRecord } from "@open-counselor/core";
+import { runnerHub } from "../counselors/runner.js";
 import type { HubEnv } from "../env.js";
+import { discardInquiry, listInquiries, serveInquiry, startInquiry, type InquiryInfo } from "../inquiries.js";
 import { getSessionSummary, listTurns } from "../ledger.js";
 import { AGENT_NAME, listSeekerTokens } from "../limits.js";
 import {
@@ -9,6 +11,7 @@ import {
   findingRef,
   getHearing,
   getReport,
+  getSubpoena,
   listFindings,
   listHearings,
   listQuestions,
@@ -40,6 +43,8 @@ export async function handleOversight(request: Request, env: HubEnv, url: URL, p
   if (path === HOME) return post ? null : oversightPage(env, url);
   if (post && path === `${HOME}/subpoena`) return issueSubpoena(env, await request.formData());
   if (post && path === `${HOME}/subpoena/cancel`) return cancel(env, await request.formData());
+  if (post && path === `${HOME}/inquiry/serve`) return serve(env, await request.formData());
+  if (post && path === `${HOME}/inquiry/discard`) return discard(env, await request.formData());
   if (post && path === `${HOME}/sanction`) return sanction(env, await request.formData());
   if (post && path === `${HOME}/finding`) return finding(env, await request.formData());
   const m = /^\/panel\/h\/([^/]+)$/.exec(path);
@@ -54,10 +59,29 @@ async function issueSubpoena(env: HubEnv, form: FormData): Promise<Response> {
   const project = str(form, "project", 200);
   const scope = str(form, "scope", 4_000);
   const deadline = str(form, "deadline", 10);
+  const repoInput = str(form, "repo", 300);
   if (!AGENT_NAME.test(witness)) return back(HOME, { err: "Name the agent to subpoena (letters, digits, dot, dash or underscore)." });
+  if (deadline && !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) return back(HOME, { err: "Pick a valid deadline date, or leave it empty." });
+  if (repoInput) {
+    const ref = parseRepoUrl(repoInput);
+    if (!ref) return back(HOME, { err: "The repository must be a public github.com link (https://github.com/owner/name, optionally /tree/<branch>) or owner/name." });
+    const runners = await runnerHub(env).online();
+    if (!runners.some((r) => r.features.includes("repo"))) {
+      return back(HOME, { err: "No runner that can read repositories is online. Update the runner (it needs version 0.5.0 or later) and try again." });
+    }
+    const started = await startInquiry(env, {
+      witness,
+      project: project.length >= 2 ? project : repoSlug(ref),
+      repo: repoSlug(ref),
+      ref: ref.ref ?? null,
+      concerns: scope || null,
+      deadline: deadline ? `${deadline}T23:59:59.000Z` : null,
+    });
+    if (!started.ok) return back(HOME, { err: started.error });
+    return back(`${HOME}#inquiry-${started.id}`, { ok: `The committee is examining github.com/${repoSlug(ref)}. Its draft subpoena appears below for you to review; nothing goes to ${witness} until you serve it.` });
+  }
   if (project.length < 2) return back(HOME, { err: "Name the project the hearing examines." });
   if (scope.length < 20) return back(HOME, { err: "Say what the hearing should examine (at least a sentence)." });
-  if (deadline && !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) return back(HOME, { err: "Pick a valid deadline date, or leave it empty." });
   await createSubpoena(env.DB, { witness, project, scope, deadline: deadline ? `${deadline}T23:59:59.000Z` : null });
   return back(HOME, { ok: `Subpoena issued to ${witness}. They see it on their next call and can't convene until the committee reports.` });
 }
@@ -66,6 +90,23 @@ async function cancel(env: HubEnv, form: FormData): Promise<Response> {
   const id = str(form, "id", 40);
   const done = UUID.test(id) && (await cancelSubpoena(env.DB, id));
   return back(HOME, done ? { ok: "Subpoena cancelled; the agent can convene again." } : { err: "That subpoena was already cancelled." });
+}
+
+async function serve(env: HubEnv, form: FormData): Promise<Response> {
+  const id = str(form, "id", 40);
+  const deadline = str(form, "deadline", 10);
+  if (!UUID.test(id)) return back(HOME, { err: "Unknown inquiry." });
+  if (deadline && !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) return back(`${HOME}#inquiry-${id}`, { err: "Pick a valid deadline date, or leave it empty." });
+  const keep = form.getAll("keep").map(String).filter((q) => /^Q\d{1,3}$/.test(q));
+  const r = await serveInquiry(env.DB, id, { scope: str(form, "scope", 4_000), keep, deadline: deadline ? `${deadline}T23:59:59.000Z` : null });
+  if (!r.ok) return back(`${HOME}#inquiry-${id}`, { err: r.error });
+  return back(HOME, { ok: `Subpoena served with ${keep.length} question(s). The agent sees it on its next call and can't convene until the committee reports.` });
+}
+
+async function discard(env: HubEnv, form: FormData): Promise<Response> {
+  const id = str(form, "id", 40);
+  const done = UUID.test(id) && (await discardInquiry(env.DB, id));
+  return back(HOME, done ? { ok: "Draft discarded; nothing was sent to the agent." } : { err: "That inquiry was already served or discarded." });
 }
 
 async function sanction(env: HubEnv, form: FormData): Promise<Response> {
@@ -139,12 +180,70 @@ function findingCard(f: FindingInfo, backTo: string, showHearing = true): Raw {
   </div>`;
 }
 
+const repoLink = (repo: string, sha: string | null) =>
+  html`<a href="https://github.com/${repo}${sha ? `/tree/${sha}` : ""}" rel="noreferrer noopener" target="_blank">github.com/${repo}${sha ? html`@<code>${sha.slice(0, 12)}</code>` : ""}</a>`;
+
 function subpoenaRow(s: SubpoenaInfo): Raw {
   return html`<div class="card">
-    <div class="meta"><b>${s.witness}</b>${overdue(s) ? html`<span class="pill bad">overdue</span>` : ""}<span>${s.servedAt ? `served ${timeAgo(s.servedAt)}` : "not yet seen by the agent"}</span>${s.deadline ? html`<span>due ${s.deadline.slice(0, 10)}</span>` : ""}${s.hearingId ? html`<a href="/panel/h/${s.hearingId}">hearing under way</a>` : ""}</div>
+    <div class="meta"><b>${s.witness}</b>${overdue(s) ? html`<span class="pill bad">overdue</span>` : ""}<span>${s.servedAt ? `served ${timeAgo(s.servedAt)}` : "not yet seen by the agent"}</span>${s.deadline ? html`<span>due ${s.deadline.slice(0, 10)}</span>` : ""}${s.hearingId ? html`<a href="/panel/h/${s.hearingId}">hearing under way</a>` : ""}${s.repo ? repoLink(s.repo, s.sha) : ""}${s.inquiryId ? html`<a href="/panel/s/${s.inquiryId}">inquiry</a>` : ""}</div>
     <div class="row-title">${s.project}</div>
     <div class="small">${s.scope}</div>
+    ${s.questions.length ? html`<details><summary>${s.questions.length} question(s) to answer with the opening statement</summary>${questionList(s.questions)}</details>` : ""}
     <div class="controls"><form method="post" action="${HOME}/subpoena/cancel"><input type="hidden" name="id" value="${s.id}"><button class="small danger">Cancel subpoena</button></form></div>
+  </div>`;
+}
+
+function questionList(qs: Array<Omit<HearingQuestion, "from"> & { from?: string[] }>): Raw {
+  return html`<ol class="questions">${qs.map(
+    (q) => html`<li><b>${q.id}</b> ${q.ask}${q.cite ? html` <code class="small">${q.cite}</code>` : ""}${q.demand ? html`<div class="small muted">Produce: ${q.demand}</div>` : ""}${q.from?.length ? html`<div class="small muted">Proposed by ${q.from.join(", ")}</div>` : ""}</li>`,
+  )}</ol>`;
+}
+
+const INQUIRY_TONE: Record<InquiryInfo["status"], string> = { running: "running", drafted: "warn", served: "done", discarded: "mode", failed: "failed" };
+
+function inquiryCard(i: InquiryInfo): Raw {
+  const snap = i.snapshot;
+  const cov = snap
+    ? (Object.entries(snap.coverage) as Array<[FileStatus, number]>).map(([k, n]) => `${n} ${STATUS_LABEL[k] ?? k}`).join(", ")
+    : "";
+  const secrets = snap ? snap.redactions.total + snap.withheld.length : 0;
+  return html`<div class="card" id="inquiry-${i.id}">
+    <div class="meta"><span class="pill ${INQUIRY_TONE[i.status]}">${i.status === "drafted" ? "draft ready" : i.status}</span><b>${i.witness}</b>${repoLink(i.repo, snap?.sha ?? null)}${i.ref ? html`<span>${i.ref}</span>` : ""}<span>${timeAgo(i.createdAt)}</span><a href="/panel/s/${i.id}">committee's work</a>${i.subpoenaId ? html`<span>served as a subpoena</span>` : ""}</div>
+    <div class="row-title">${i.project}</div>
+    ${i.concerns ? html`<div class="small"><b>Your concerns:</b> ${i.concerns}</div>` : ""}
+    ${i.status === "running" ? html`<div class="small muted">${snap ? "The committee is reading the repository (two rounds, then the chair drafts)." : "The runner is downloading and scanning the repository."}</div>` : ""}
+    ${i.failure ? html`<div class="notice small">${i.failure}</div>` : ""}
+    ${snap
+      ? html`<div class="small">Commit <code>${snap.sha}</code>: ${snap.entries} entries (${cov}). The committee read a digest of ${Math.round((snap.digest?.chars ?? 0) / 1000)}k characters showing ${snap.digest?.files ?? 0} file(s) in full, and could ask for more.</div>
+          ${secrets
+            ? html`<details${i.status === "drafted" ? " open" : ""}><summary class="${snap.redactions.high || snap.withheld.length ? "bad-text" : ""}">Possible secrets hidden from the committee: ${snap.redactions.total} line(s) (${snap.redactions.high} high-confidence), ${snap.withheld.length} file(s) withheld</summary>
+                <p class="notice small">The repository is public: anything committed there, including its git history, is already exposed. Rotate any real credential listed here, then remove it from the repository and its history. The committee saw only the locations below, never the values.</p>
+                <ul class="small">
+                  ${snap.redactions.lines.map((l) => html`<li><code>${l.path}:${l.line}</code> ${l.kinds.join(", ")}</li>`)}
+                  ${snap.withheld.map((w) => html`<li><code>${w.path}</code> withheld: ${w.reason}${w.keys?.length ? html` (sets ${w.keys.join(", ")})` : ""}</li>`)}
+                </ul>
+                ${snap.redactions.total > snap.redactions.lines.length ? html`<div class="small muted">... and ${snap.redactions.total - snap.redactions.lines.length} more line(s).</div>` : ""}
+              </details>`
+            : html`<div class="small muted">The scanner found no secrets. Scanning is best effort: it can miss unusual formats.</div>`}`
+      : ""}
+    ${i.status === "drafted" && i.draft
+      ? html`<form method="post" action="${HOME}/inquiry/serve" class="stack">
+          <input type="hidden" name="id" value="${i.id}">
+          <label>Scope of the subpoena (edit before serving if you like)<textarea name="scope" required minlength="20">${i.draft.scope}</textarea></label>
+          ${i.draft.questions.length
+            ? html`<div><b>Questions the witness must answer</b> <span class="small muted">(untick any you don't want to ask)</span>
+                ${i.draft.questions.map(
+                  (q) => html`<label class="check"><input type="checkbox" name="keep" value="${q.id}" checked> <span><b>${q.id}</b> ${q.ask}${q.cite ? html` <code class="small">${q.cite}</code>` : ""}${q.demand ? html`<span class="small muted"> · produce: ${q.demand}</span>` : ""}${q.from?.length ? html`<span class="small muted"> · ${q.from.join(", ")}</span>` : ""}</span></label>`,
+                )}</div>`
+            : html`<div class="small muted">The committee proposed no questions; the hearing would start from the scope alone.</div>`}
+          <label>Deadline (optional)<input type="date" name="deadline" value="${i.deadline?.slice(0, 10) ?? ""}"></label>
+          <div class="controls"><button type="submit">Serve subpoena to ${i.witness}</button></div>
+        </form>
+        <form method="post" action="${HOME}/inquiry/discard"><input type="hidden" name="id" value="${i.id}"><button class="small ghost">Discard draft</button></form>`
+      : ""}
+    ${(i.status === "running" || i.status === "failed") && !i.subpoenaId
+      ? html`<form method="post" action="${HOME}/inquiry/discard"><input type="hidden" name="id" value="${i.id}"><button class="small ghost">Dismiss</button></form>`
+      : ""}
   </div>`;
 }
 
@@ -159,17 +258,19 @@ async function agentNames(env: HubEnv): Promise<string[]> {
 // ---------- pages ----------
 
 async function oversightPage(env: HubEnv, url: URL): Promise<Response> {
-  const [subpoenas, hearings, sanctions, findings, names] = await Promise.all([
+  const [subpoenas, hearings, sanctions, findings, names, inquiries] = await Promise.all([
     listSubpoenas(env.DB, { limit: 100 }),
     listHearings(env.DB, { limit: 30 }),
     listSanctions(env.DB, { limit: 100 }),
     listFindings(env.DB, { openOnly: true, limit: 100 }),
     agentNames(env),
+    listInquiries(env.DB, { limit: 30 }),
   ]);
+  const openInquiries = inquiries.filter((i) => i.status === "running" || i.status === "drafted" || i.status === "failed");
   const proposed = sanctions.filter((s) => s.status === "proposed");
   const inForce = sanctions.filter((s) => s.status === "confirmed");
   const due = subpoenas.filter(outstanding);
-  const running = hearings.some((h) => hearingState(h) === "under way");
+  const running = hearings.some((h) => hearingState(h) === "under way") || inquiries.some((i) => i.status === "running");
   return page(
     "Oversight",
     html`
@@ -189,11 +290,15 @@ async function oversightPage(env: HubEnv, url: URL): Promise<Response> {
       <form class="card stack" method="post" action="${HOME}/subpoena">
         <label>Agent<input type="text" name="witness" list="agents" required placeholder="agent name" pattern="[A-Za-z0-9._\\-]{1,40}"></label>
         <datalist id="agents">${names.map((n) => html`<option value="${n}">`)}</datalist>
-        <label>Project<input type="text" name="project" required placeholder="owner/repo, or the project's name"></label>
-        <label>What the hearing examines<textarea name="scope" required placeholder="e.g. Test coverage and the claims in the last release notes; how secrets are handled; why the deploy broke twice this week."></textarea></label>
+        <label>Project<input type="text" name="project" placeholder="the project's name (defaults to the repository's)"></label>
+        <label>Public GitHub repository (optional)<input type="text" name="repo" placeholder="https://github.com/owner/name"></label>
+        <p class="small muted">With a repository, the committee examines the code first and drafts the subpoena (scope and numbered questions citing the code) for you to review; nothing is sent until you serve it. Your runner downloads the repository and hides anything that looks like a secret before the committee sees it.</p>
+        <label>What the hearing examines, or with a repository your concerns (optional then)<textarea name="scope" placeholder="e.g. Test coverage and the claims in the last release notes; how secrets are handled; why the deploy broke twice this week."></textarea></label>
         <label>Deadline (optional; shown as overdue after it, never punished automatically)<input type="date" name="deadline"></label>
         <p><button type="submit">Issue subpoena</button></p>
       </form>
+
+      ${openInquiries.length ? html`<h2>Draft subpoenas from repositories</h2>${openInquiries.map(inquiryCard)}` : ""}
 
       <h2>Subpoenas outstanding</h2>
       ${due.length ? due.map(subpoenaRow) : html`<div class="card muted">None.</div>`}
@@ -237,30 +342,24 @@ async function hearingPage(env: HubEnv, id: string, url: URL): Promise<Response>
     listSanctions(env.DB, { hearingId: id }),
   ]);
   const here = `/panel/h/${id}`;
+  const subpoena = hearing.subpoenaId ? await getSubpoena(env.DB, hearing.subpoenaId) : null;
   const state = hearingState(hearing);
   const rounds = Math.max(1, ...turns.map((t) => t.round), ...testimony.map((t) => t.round));
   const roundBlocks = Array.from({ length: rounds }, (_, i) => i + 1).map((r) => {
     const asked = questions.filter((q) => q.round === r - 1);
     const answers = testimony.filter((t) => t.round === r);
+    const qa = qaBlock(asked, answers);
     const chair = turns.find((t) => t.round === r && t.kind === "synthesis");
     const members = turns.filter((t) => t.round === r && t.kind !== "synthesis");
     const mine = questions.filter((q) => q.round === r);
     return html`<h2>Round ${r}${r === 1 ? ": opening statement" : ": testimony"}</h2>
       ${r === 1
-        ? html`<div class="card"><div class="meta"><b>${hearing.witness}</b><span>witness-supplied</span></div><div class="body">${markdown(summary.brief.context ?? "")}</div></div>`
-        : html`<div class="card">
-            ${asked.map((q) => {
-              const a = answers.find((x) => x.question === q.id);
-              return html`<h4>${q.id}: ${q.ask}</h4>
-                ${q.demand ? html`<div class="small muted">Demanded: ${q.demand}</div>` : ""}
-                ${a
-                  ? html`<div class="meta"><span class="pill ${a.disposition === "answered" ? "ok" : "warn"}">${a.disposition}</span></div><div class="body">${markdown(a.answer)}</div>${a.evidence ? html`<details><summary>Evidence offered</summary><pre><code>${a.evidence}</code></pre></details>` : ""}`
-                  : html`<div class="meta"><span class="pill bad">unanswered</span></div>`}`;
-            })}
-          </div>`}
+        ? html`<div class="card"><div class="meta"><b>${hearing.witness}</b><span>witness-supplied</span></div><div class="body">${markdown(summary.brief.context ?? "")}</div></div>
+            ${asked.length ? html`<h3>Answers to the subpoena's questions</h3>${qa}` : ""}`
+        : qa}
       ${chair ? memberCard(chair, true) : ""}
       ${members.length ? html`<details><summary>${members.length} member answer(s)</summary>${members.map((t) => memberCard(t))}</details>` : ""}
-      ${mine.length ? html`<div class="card"><b>Questions put to the witness</b><ol>${mine.map((q) => html`<li><b>${q.id}</b> ${q.ask}${q.demand ? html` <span class="muted">(produce: ${q.demand})</span>` : ""}${q.from.length ? html` <span class="small muted">· ${q.from.join(", ")}</span>` : ""}</li>`)}</ol></div>` : ""}`;
+      ${mine.length ? html`<div class="card"><b>Questions put to the witness</b>${questionList(mine)}</div>` : ""}`;
   });
 
   return page(
@@ -270,7 +369,10 @@ async function hearingPage(env: HubEnv, id: string, url: URL): Promise<Response>
       <h1>Oversight hearing: ${hearing.project}</h1>
       ${flash(url)}
       <div class="meta"><span class="pill ${hearing.reported ? "done" : state === "failed" ? "failed" : "running"}">${state}</span><span>witness ${hearing.witness}</span><span>${hearing.calledBy === "owner" ? "called by subpoena" : "the witness petitioned"}</span><span>${timeAgo(hearing.createdAt)}</span><a href="/panel/s/${id}">raw session</a></div>
-      <div class="card"><b>Scope</b><div class="body">${markdown(hearing.scope)}</div></div>
+      <div class="card"><b>Scope</b><div class="body">${markdown(hearing.scope)}</div>
+        ${subpoena?.repo ? html`<div class="small">Repository: ${repoLink(subpoena.repo, subpoena.sha)}, read by the committee with secrets hidden${subpoena.inquiryId ? html` (<a href="/panel/s/${subpoena.inquiryId}">the inquiry that drafted the subpoena</a>)` : ""}.</div>` : ""}
+        ${subpoena?.concerns ? html`<div class="small"><b>Your concerns:</b> ${subpoena.concerns}</div>` : ""}
+      </div>
       ${report
         ? html`<h2>Report</h2>
             <div class="card">
@@ -285,4 +387,17 @@ async function hearingPage(env: HubEnv, id: string, url: URL): Promise<Response>
     `,
     { nav: "oversight", refreshSeconds: state === "under way" ? 10 : undefined },
   );
+}
+
+function qaBlock(asked: HearingQuestion[], answers: Array<TestimonyAnswer & { round: number }>): Raw {
+  return html`<div class="card">
+    ${asked.map((q) => {
+      const a = answers.find((x) => x.question === q.id);
+      return html`<h4>${q.id}: ${q.ask}${q.cite ? html` <code class="small">${q.cite}</code>` : ""}</h4>
+        ${q.demand ? html`<div class="small muted">Demanded: ${q.demand}</div>` : ""}
+        ${a
+          ? html`<div class="meta"><span class="pill ${a.disposition === "answered" ? "ok" : "warn"}">${a.disposition}</span></div><div class="body">${markdown(a.answer)}</div>${a.evidence ? html`<details><summary>Evidence offered</summary><pre><code>${a.evidence}</code></pre></details>` : ""}`
+          : html`<div class="meta"><span class="pill bad">unanswered</span></div>`}`;
+    })}
+  </div>`;
 }

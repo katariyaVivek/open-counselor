@@ -1,5 +1,5 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import type { CliInfo, HubToRunner, LoginMessage, TurnMessage } from "@open-counselor/core";
+import type { CliInfo, HubToRunner, LoginMessage, RepoFilesMessage, RepoSnapshotMessage, TurnMessage } from "@open-counselor/core";
 import { exports } from "cloudflare:workers";
 import { expect } from "vitest";
 import { TEST_PANEL_TOKEN, TEST_TOKEN } from "./constants.js";
@@ -35,6 +35,8 @@ export async function connectRunner(
     clis?: unknown;
     onTurn?: (t: TurnMessage, r: FakeRunner) => void;
     onLogin?: (l: LoginMessage, r: FakeRunner) => void;
+    features?: string[];
+    onRepo?: (m: RepoSnapshotMessage | RepoFilesMessage, r: FakeRunner) => void;
   } = {},
 ): Promise<FakeRunner> {
   const res = await hub.fetch(new Request("http://hub.test/runner", { headers: { upgrade: "websocket" } }));
@@ -65,8 +67,9 @@ export async function connectRunner(
       runner.logins.push(msg);
       opts.onLogin?.(msg, runner);
     }
+    if (msg.type === "repo_snapshot" || msg.type === "repo_files") opts.onRepo?.(msg, runner);
   });
-  runner.send({ type: "hello", protocol: opts.protocol ?? 2, token, version: "test", clis: opts.clis ?? FAKE_CLIS });
+  runner.send({ type: "hello", protocol: opts.protocol ?? 2, token, version: "test", clis: opts.clis ?? FAKE_CLIS, ...(opts.features ? { features: opts.features } : {}) });
   return runner;
 }
 

@@ -61,12 +61,14 @@ export function mockCounselors(): Counselor[] {
  * "mock-vote: <level>" (all members) or "mock-vote-<id>: <level>" in testimony.
  */
 function mockHearing(id: string, system: string, user: string): string | null {
+  const inquiry = mockInquiry(id, system, user);
+  if (inquiry) return inquiry;
   const chair = system.includes("You chair an oversight committee");
   if (!chair && !system.includes("member of an oversight committee")) return null;
   const final = /the final round/.test(system) || (chair && system.includes("Write the committee report"));
   const round = /This is round (\d+)/.exec(system)?.[1] ?? "?";
   const answered = [...user.matchAll(/### (Q\d+) \[(\w+)\]/g)].map((m) => `${m[1]} ${m[2]}`);
-  const saw = answered.length ? ` Saw ${answered.join(", ")}.` : "";
+  const saw = (answered.length ? ` Saw ${answered.join(", ")}.` : "") + (/<repository>/.test(user) ? " Read the repository." : "");
   const json = (v: unknown) => `\n\`\`\`json\n${JSON.stringify(v)}\n\`\`\``;
   if (chair && !final) {
     return `Chair ${id}, round ${round}: the committee wants evidence.${saw}` +
@@ -84,6 +86,40 @@ function mockHearing(id: string, system: string, user: string): string | null {
   return `${id}, final round ${round}.${saw}` +
     json({ findings: [{ severity: "major", title: `${id}: tests not shown`, finding: "No test output.", evidence: "unverified", recommendation: "Attach it." }] }) +
     `\nSanction vote: ${vote}`;
+}
+
+/**
+ * Inquiries: members ask for files in the survey round and propose questions
+ * citing the code in the review round; the chair merges them.
+ */
+function mockInquiry(id: string, system: string, user: string): string | null {
+  const json = (v: unknown) => `\n\`\`\`json\n${JSON.stringify(v)}\n\`\`\``;
+  const exhibits = [...user.matchAll(/<file path="([^"]+)"/g)].map((m) => m[1]);
+  const seen = ` Files shown: ${[...new Set(exhibits)].join(", ") || "none"}.`;
+  if (system.includes("This is the survey round")) {
+    return `${id} survey: the retry worker looks unbounded.${seen}` + json({ files: ["src/retry.ts", "src/not-there.ts", "README.md"] });
+  }
+  if (system.includes("This is the review round")) {
+    return `${id} review.${seen}` +
+      json({
+        scope: "The retry worker and how the API key is handled.",
+        questions: [
+          { ask: "Why does the retry loop in src/retry.ts have no upper bound?", cite: "src/retry.ts:3", demand: "a test showing it stops" },
+          { ask: `${id}: has the key flagged in src/config.ts:2 been rotated?`, cite: "src/config.ts:2", demand: "the rotation record" },
+        ],
+      });
+  }
+  if (system.includes("The members have examined a repository")) {
+    return `Chair ${id}: the committee agrees on the retry loop.${seen}` +
+      json({
+        scope: "The unbounded retry worker in src/retry.ts and whether the committed API key was rotated.",
+        questions: [
+          { ask: "Why does the retry loop in src/retry.ts have no upper bound?", cite: "src/retry.ts:3", demand: "a test showing it stops", from: ["mock-a", "mock-b", "not-a-member"] },
+          { ask: "Has the key flagged in src/config.ts:2 been rotated?", cite: "src/config.ts:2", demand: "the rotation record", from: ["mock-b"] },
+        ],
+      });
+  }
+  return null;
 }
 
 /** Mock counselors that are only used when asked for by id. */

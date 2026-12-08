@@ -6,6 +6,11 @@ import {
   RUNNER_PROTOCOL_VERSION,
   redact,
   sanitizeClis,
+  sanitizeSnapshot,
+  SNAPSHOT_LIMITS,
+  type RepoFile,
+  type RunnerFeature,
+  type SnapshotPayload,
   type ChatMessage,
   type CliInfo,
   type CounselorReply,
@@ -36,6 +41,7 @@ interface Attachment {
   runner: string | null;
   version?: string;
   clis: CliInfo[];
+  features?: RunnerFeature[];
 }
 
 export interface LoginRecord {
@@ -54,6 +60,7 @@ export interface OnlineRunner {
   version: string;
   connectedAt: number;
   clis: CliInfo[];
+  features: RunnerFeature[];
 }
 
 interface Pending {
@@ -65,6 +72,26 @@ interface Pending {
 
 /** Dispatch never throws across the RPC boundary; failures come back as values. */
 export type DispatchResult = { ok: true; reply: CounselorReply } | { ok: false; error: string };
+
+interface PendingJob {
+  ws: WebSocket;
+  resolve: (r: unknown) => void;
+  reject: (e: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** A repository job for a runner (see runner-protocol's repo_snapshot and repo_files). */
+export type RepoJob =
+  | { kind: "snapshot"; repo: string; ref?: string; sha?: string; focus?: string; digestChars: number }
+  | { kind: "files"; repo: string; sha: string; paths: string[]; maxChars: number };
+
+export type RepoJobResult =
+  | { ok: true; snapshot?: SnapshotPayload; files?: RepoFile[] }
+  | { ok: false; error: string };
+
+/** Downloading and scanning a large repository takes a while. */
+const SNAPSHOT_TIMEOUT_MS = 5 * 60_000;
+const FILES_TIMEOUT_MS = 2 * 60_000;
 
 export interface DispatchRequest {
   cli: RunnerCli;
@@ -92,6 +119,7 @@ export function parseRunnerTokens(raw: string | undefined): Array<[string, strin
  */
 export class RunnerHub extends DurableObject<HubEnv> {
   private pending = new Map<string, Pending>();
+  private jobs = new Map<string, PendingJob>();
 
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
@@ -149,6 +177,13 @@ export class RunnerHub extends DurableObject<HubEnv> {
       } else {
         p.reject(new Error(`runner: ${redact(String(msg.error)).text.slice(0, 1000)}`));
       }
+    } else if (msg.type === "repo_result") {
+      const j = this.jobs.get(String(msg.jobId));
+      if (!j || j.ws !== ws) return;
+      this.jobs.delete(String(msg.jobId));
+      clearTimeout(j.timer);
+      if (msg.ok) j.resolve(msg);
+      else j.reject(new Error(redact(String(msg.error)).text.slice(0, 1000)));
     }
   }
 
@@ -170,7 +205,8 @@ export class RunnerHub extends DurableObject<HubEnv> {
     // One connection per runner name: a reconnect replaces the stale socket.
     for (const other of this.authed()) if (other.a.runner === runner && other.ws !== ws) other.ws.close(4003, "replaced by a newer connection");
     const clis = sanitizeClis(msg.clis);
-    ws.serializeAttachment({ ...a, runner, version: String(msg.version ?? "").slice(0, 20), clis } satisfies Attachment);
+    const features = (Array.isArray(msg.features) ? msg.features : []).filter((f): f is RunnerFeature => f === "repo");
+    ws.serializeAttachment({ ...a, runner, version: String(msg.version ?? "").slice(0, 20), clis, features } satisfies Attachment);
     this.send(ws, { type: "welcome", runner });
   }
 
@@ -235,11 +271,13 @@ export class RunnerHub extends DurableObject<HubEnv> {
   }
 
   private failPendingFor(ws: WebSocket, reason: string) {
-    for (const [id, p] of this.pending) {
-      if (p.ws !== ws) continue;
-      clearTimeout(p.timer);
-      this.pending.delete(id);
-      p.reject(new Error(reason));
+    for (const map of [this.pending, this.jobs] as Array<Map<string, { ws: WebSocket; timer: ReturnType<typeof setTimeout>; reject: (e: Error) => void }>>) {
+      for (const [id, p] of map) {
+        if (p.ws !== ws) continue;
+        clearTimeout(p.timer);
+        map.delete(id);
+        p.reject(new Error(reason));
+      }
     }
   }
 
@@ -268,7 +306,51 @@ export class RunnerHub extends DurableObject<HubEnv> {
 
   /** Connected runners and what each offers. */
   async online(): Promise<OnlineRunner[]> {
-    return this.authed().map(({ a }) => ({ runner: a.runner!, version: a.version ?? "", connectedAt: a.connectedAt, clis: a.clis }));
+    return this.authed().map(({ a }) => ({ runner: a.runner!, version: a.version ?? "", connectedAt: a.connectedAt, clis: a.clis, features: a.features ?? [] }));
+  }
+
+  /**
+   * Runs a repository job on a runner that can (the least busy one), and
+   * checks what comes back. Never throws across the RPC boundary.
+   */
+  async repoJob(job: RepoJob): Promise<RepoJobResult> {
+    try {
+      const target = this.authed()
+        .filter((x) => x.a.features?.includes("repo"))
+        .sort((x, y) => this.busy(x.ws) - this.busy(y.ws))[0];
+      if (!target) return { ok: false, error: "no runner that can read repositories is online (update the runner to 0.5.0 or later)" };
+      const jobId = crypto.randomUUID();
+      const timeoutMs = job.kind === "snapshot" ? SNAPSHOT_TIMEOUT_MS : FILES_TIMEOUT_MS;
+      const raw = await new Promise<unknown>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.jobs.delete(jobId);
+          reject(new Error(`the runner didn't finish reading the repository within ${Math.round(timeoutMs / 60_000)} minutes`));
+        }, timeoutMs);
+        this.jobs.set(jobId, { ws: target.ws, resolve, reject, timer });
+        try {
+          if (job.kind === "snapshot") this.send(target.ws, { type: "repo_snapshot", jobId, repo: job.repo, ref: job.ref, sha: job.sha, focus: job.focus, digestChars: job.digestChars });
+          else this.send(target.ws, { type: "repo_files", jobId, repo: job.repo, sha: job.sha, paths: job.paths, maxChars: job.maxChars });
+        } catch (err) {
+          clearTimeout(timer);
+          this.jobs.delete(jobId);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+      const r = raw as { snapshot?: unknown; files?: unknown };
+      if (job.kind === "snapshot") {
+        const snapshot = sanitizeSnapshot(r.snapshot, job.repo, job.digestChars);
+        if (!snapshot) return { ok: false, error: "the runner sent a snapshot the hub couldn't read" };
+        if (job.sha && snapshot.summary.sha !== job.sha) return { ok: false, error: "the runner sent a different commit than the one pinned" };
+        return { ok: true, snapshot };
+      }
+      return { ok: true, files: sanitizeFiles(r.files, job.paths, job.maxChars) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  private busy(ws: WebSocket): number {
+    return [...this.pending.values(), ...this.jobs.values()].filter((p) => p.ws === ws).length;
   }
 
   /** Sends a turn to a runner serving `counselorId` and waits for its answer. */
@@ -319,4 +401,23 @@ export class RunnerHub extends DurableObject<HubEnv> {
       .sort((x, y) => load(x) - load(y));
     return candidates[0] ?? null;
   }
+}
+
+/** Only the files asked for, within the size asked for. */
+function sanitizeFiles(input: unknown, asked: string[], maxChars: number): RepoFile[] {
+  const want = new Set(asked);
+  const out: RepoFile[] = [];
+  let used = 0;
+  for (const f of Array.isArray(input) ? input.slice(0, SNAPSHOT_LIMITS.exhibitFiles) : []) {
+    const o = (f ?? {}) as Record<string, unknown>;
+    const path = typeof o.path === "string" ? o.path : "";
+    if (!want.has(path) || out.some((x) => x.path === path)) continue;
+    if (typeof o.text === "string" && used + o.text.length <= maxChars) {
+      used += o.text.length;
+      out.push({ path, text: o.text });
+    } else {
+      out.push({ path, withheld: typeof o.withheld === "string" ? o.withheld.slice(0, 200) : "not sent" });
+    }
+  }
+  return out;
 }

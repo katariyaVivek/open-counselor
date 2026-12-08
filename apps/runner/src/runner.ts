@@ -7,14 +7,17 @@ import {
   type CliInfo,
   type HubToRunner,
   type LoginMessage,
+  type RepoFilesMessage,
+  type RepoSnapshotMessage,
   type RunnerToHub,
   type TurnMessage,
 } from "@open-counselor/core";
 import { runAdapter, type Adapter } from "./adapters.js";
 import type { CliDriver } from "./clis.js";
+import { defaultCacheDir, snapshotFiles, snapshotWithDigest, type RepoStore } from "./repo.js";
 import { loadSecrets, scrub } from "./secrets.js";
 
-export const RUNNER_VERSION = "0.4.3";
+export const RUNNER_VERSION = "0.5.0";
 /** Re-check logins and model lists this often, and report changes. */
 const REFRESH_MS = 10 * 60_000;
 const PING_MS = 25_000;
@@ -49,6 +52,8 @@ export class Runner {
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private refreshing: Promise<void> | null = null;
   private loginsRunning = new Set<string>();
+  /** Repository jobs run one at a time, beside turns. */
+  private repoChain: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly opts: {
@@ -57,6 +62,8 @@ export class Runner {
       drivers: CliDriver[];
       maxConcurrency: number;
       log?: Log;
+      /** Where repository snapshots are cached; fetchImpl is for tests. */
+      repo?: RepoStore;
       /** Overridable for tests. */
       run?: (adapter: Adapter, prompt: string, timeoutMs: number, images?: ChatImage[]) => Promise<string>;
     },
@@ -156,6 +163,7 @@ export class Runner {
         token: this.opts.token,
         version: RUNNER_VERSION,
         clis: this.clis,
+        features: ["repo"],
       };
       ws.send(JSON.stringify(hello));
       this.pingTimer = setInterval(() => this.send({ type: "ping" }), PING_MS);
@@ -184,6 +192,8 @@ export class Runner {
         void this.login(msg);
       } else if (msg.type === "refresh") {
         void this.refresh();
+      } else if (msg.type === "repo_snapshot" || msg.type === "repo_files") {
+        this.repoChain = this.repoChain.then(() => this.repoJob(msg));
       }
     });
 
@@ -279,6 +289,27 @@ export class Runner {
       const error = scrub(err instanceof Error ? err.message : String(err), secrets);
       this.send({ type: "result", turnId: turn.turnId, ok: false, error });
       this.log(`turn ${turn.turnId.slice(0, 8)} failed: ${error.split("\n")[0]}`);
+    }
+  }
+
+  private async repoJob(msg: RepoSnapshotMessage | RepoFilesMessage) {
+    const store = this.opts.repo ?? { root: defaultCacheDir() };
+    const log = (m: string) => this.log(`repo ${msg.jobId.slice(0, 8)}: ${m}`);
+    const secrets = await loadSecrets([this.opts.token]);
+    try {
+      if (msg.type === "repo_snapshot") {
+        log(`snapshot of ${msg.repo}${msg.sha ? `@${msg.sha.slice(0, 12)}` : msg.ref ? ` (${msg.ref})` : ""}`);
+        const snapshot = await snapshotWithDigest(store, { repo: msg.repo, ref: msg.ref, sha: msg.sha, focus: msg.focus, digestChars: msg.digestChars }, log);
+        this.send({ type: "repo_result", jobId: msg.jobId, ok: true, snapshot: { ...snapshot, digest: scrub(snapshot.digest, secrets) } });
+      } else {
+        log(`${msg.paths.length} file(s) of ${msg.repo}@${msg.sha.slice(0, 12)}`);
+        const files = await snapshotFiles(store, { repo: msg.repo, sha: msg.sha, paths: msg.paths, maxChars: msg.maxChars }, log);
+        this.send({ type: "repo_result", jobId: msg.jobId, ok: true, files: files.map((f) => (f.text === undefined ? f : { ...f, text: scrub(f.text, secrets) })) });
+      }
+    } catch (err) {
+      const error = scrub(err instanceof Error ? err.message : String(err), secrets).slice(0, 1000);
+      log(`failed: ${error}`);
+      this.send({ type: "repo_result", jobId: msg.jobId, ok: false, error });
     }
   }
 }
