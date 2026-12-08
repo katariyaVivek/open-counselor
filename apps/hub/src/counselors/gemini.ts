@@ -8,14 +8,17 @@ interface GeminiResponse {
   error?: { message?: string };
 }
 
-/** Converts chat messages into a Gemini generateContent request body. */
+/** Converts chat messages into a Gemini generateContent request body (images as inline data). */
 export function toGeminiRequest(messages: ChatMessage[]) {
   const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
   return {
     ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
     contents: messages
       .filter((m) => m.role !== "system")
-      .map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
+      .map((m) => ({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [{ text: m.content }, ...(m.images ?? []).map((i) => ({ inlineData: { mimeType: i.mimeType, data: i.data } }))],
+      })),
   };
 }
 

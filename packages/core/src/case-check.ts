@@ -1,3 +1,4 @@
+import { packHasContent } from "./pack.js";
 import type { CaseBrief, CaseKind } from "./types.js";
 
 /**
@@ -17,7 +18,7 @@ const len = (s: string | undefined) => (s ?? "").trim().length;
 export const CASE_REQUIREMENTS: Record<CaseKind, string> = {
   bug: "attempts (what you tried and what happened) and evidence (the exact error, failing test output or logs, pasted verbatim)",
   decision: "constraints (the hard limits any answer must respect); list the options you're weighing in problem or context",
-  review: `the actual code, design or plan under review: a pack (excerpts or diff), or context of at least ${MIN_REVIEW_CONTEXT_CHARS} characters`,
+  review: `the actual code, design or plan under review: a pack (excerpts, a diff, or images of a design), or context of at least ${MIN_REVIEW_CONTEXT_CHARS} characters`,
 };
 
 /** One reason a case was sent back, with the field to fix. */
@@ -45,9 +46,9 @@ export function caseIssues(brief: CaseBrief, kind: CaseKind): CaseIssue[] {
   if (kind === "decision" && len(brief.constraints) < 10) {
     add("constraints", "constraints is required for a decision: the hard limits any answer must respect (budget, stack, deadlines, what can't change).");
   }
-  const packed = !!brief.pack && (brief.pack.excerpts.length > 0 || len(brief.pack.diff) > 0);
+  const packed = packHasContent(brief.pack);
   if (kind === "review" && !packed && len(brief.context) < MIN_REVIEW_CONTEXT_CHARS) {
-    add("context", `context is required for a review: include the actual code (as pack excerpts or a diff) or the design or plan in context (at least ${MIN_REVIEW_CONTEXT_CHARS} characters), not a description of it.`);
+    add("context", `context is required for a review: include the actual code (as pack excerpts or a diff), images of the design (pack media), or the design or plan in context (at least ${MIN_REVIEW_CONTEXT_CHARS} characters), not a description of it.`);
   }
   return issues;
 }

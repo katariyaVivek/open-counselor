@@ -1,7 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { env as rawEnv } from "cloudflare:workers";
 import {
-  checkPack,
   createRedactor,
   DISPOSITIONS,
   HEARING_MAX_ROUNDS,
@@ -152,7 +151,7 @@ export async function hearingReport(hearingId: string, live: Awaited<ReturnType<
       "",
       `Next: call testify with hearing_id "${hearingId}" and an answer for each question ` +
         `(disposition: answered, unavailable, disputed or declined; questions you leave out are recorded as unanswered). ` +
-        "Put files, diffs and test output in pack and evidence: the committee can't see your project otherwise. " +
+        "Put files, diffs, screenshots and test output in pack and evidence: the committee can't see your project otherwise. " +
         (final ? "Your next testimony is the last: the committee then writes findings and votes." : "Set rest to true to make it your last testimony."),
     );
     nextCall = { tool: "testify", arguments: { hearing_id: hearingId, answers: open.map((q) => ({ question: q.id, disposition: "answered", answer: "..." })) } };
@@ -219,10 +218,10 @@ async function ownRecord(seeker: string): Promise<ToolResult> {
 
 export function registerOversightTools(
   server: McpServer,
-  deps: { seekerName: () => string; packSchema: z.ZodTypeAny; toPack: (p: never) => CasePack | undefined },
+  deps: { seekerName: () => string; packSchema: z.ZodTypeAny; toPack: (p: never) => Promise<{ pack?: CasePack; issues: string[] }> },
 ): void {
   const { seekerName } = deps;
-  const toPack = deps.toPack as (p: unknown) => CasePack | undefined;
+  const toPack = deps.toPack as (p: unknown) => Promise<{ pack?: CasePack; issues: string[] }>;
 
   server.registerTool(
     "open_hearing",
@@ -243,7 +242,7 @@ export function registerOversightTools(
         project: z.string().min(2).max(200).optional().describe("Petitions only: the project, e.g. owner/repo."),
         scope: z.string().min(20).max(4_000).optional().describe("Petitions only: what the hearing should examine."),
         opening: z.string().min(1).max(30_000).describe("Your opening statement."),
-        pack: deps.packSchema.describe("Code and diffs the committee should see: same format and limits as convene's pack."),
+        pack: deps.packSchema.describe("Code, diffs and images the committee should see: same format and limits as convene's pack."),
         wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).default(50),
       }),
     },
@@ -274,10 +273,10 @@ export function registerOversightTools(
 
       const { clean, findings } = createRedactor();
       const opening = clean(input.opening);
-      const pack = toPack(input.pack);
+      const { pack, issues: packIssues } = await toPack(input.pack);
       const issues = [
         ...(opening.trim().length < OPENING_MIN ? [`Opening statement too short (${opening.trim().length} characters; at least ${OPENING_MIN}): say what the project does, its state, what works, what doesn't and known risks.`] : []),
-        ...(pack ? checkPack(pack) : []),
+        ...packIssues,
       ];
       if (issues.length) return fail(`Hearing not opened. Fix these and call again:\n${issues.map((i) => `- ${i}`).join("\n")}`);
       const choice = await chooseCouncil(env, undefined);
@@ -356,7 +355,7 @@ export function registerOversightTools(
           .max(20)
           .default([]),
         statement: z.string().max(10_000).optional().describe("Anything else the committee should hear."),
-        pack: deps.packSchema.describe("Documents the committee demanded: code excerpts and diffs, same format as convene's pack."),
+        pack: deps.packSchema.describe("Documents the committee demanded: code excerpts, diffs and images, same format as convene's pack."),
         rest: z.boolean().default(false),
         wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).default(50),
       }),
@@ -378,9 +377,8 @@ export function registerOversightTools(
       const { clean, optional, findings } = createRedactor();
       const answers: TestimonyAnswer[] = input.answers.map((a) => ({ question: a.question, disposition: a.disposition, answer: clean(a.answer), evidence: optional(a.evidence) }));
       const statement = optional(input.statement);
-      const pack = toPack(input.pack);
+      const { pack, issues: packIssues } = await toPack(input.pack);
       if (!answers.length && !statement && !pack && !input.rest) return fail("Testimony needs answers, a statement, documents (pack), or rest: true.");
-      const packIssues = pack ? checkPack(pack) : [];
       if (packIssues.length) return fail(`Testimony not given. Fix these and call again:\n${packIssues.map((i) => `- ${i}`).join("\n")}`);
 
       const started = await env.SESSIONS.get(env.SESSIONS.idFromName(hearing.id)).testify({

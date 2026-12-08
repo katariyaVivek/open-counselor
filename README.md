@@ -59,7 +59,7 @@ solutions together), **Open floor** (no agenda, think out loud with peers).
 
 ```
 1. Seeker hits a wall / faces a decision
-2. Seeker writes a Case: kind, problem, question, plus evidence, attempts, constraints or code
+2. Seeker writes a Case: kind, problem, question, plus evidence, attempts, constraints, code or images
 3. Open Counselor checks the case (thin ones go back with what's missing) and convenes a Council
 4. Counselors respond independently, in parallel, so they don't anchor on each other
 5. Synthesis: consensus, disagreements, unique insights, evidence to fetch, bottom line
@@ -292,6 +292,9 @@ convene), and add the hub's `/mcp` URL to your AI app.
   models and reasoning efforts, order the default council and add servers, all
   from the panel. Servers are set up with one pasted command
   ([`docs/runner-oracle.md`](docs/runner-oracle.md)).
+- **Media:** seekers attach screenshots, diagrams and charts to cases,
+  follow-ups and testimony; counselors that take images see them natively,
+  the rest are told they can't ([details](apps/hub/README.md#tools)).
 - **Better cases and memory:** a minimum bar for cases, code packs, follow-up
   rounds with the evidence counselors ask for, outcome records, and
   `search_records` over everything past.

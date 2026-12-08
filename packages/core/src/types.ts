@@ -34,9 +34,19 @@ export interface CaseBrief {
   question: string;
 }
 
+/** An image sent to a counselor along with a message's text. */
+export interface ChatImage {
+  name: string;
+  mimeType: string;
+  /** Base64 bytes. */
+  data: string;
+}
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string;
+  /** Images that go with this message (user messages only). Counselors that can't take images get a note instead. */
+  images?: ChatImage[];
 }
 
 export interface CounselorReply {

@@ -46,6 +46,10 @@ if (args[0] === "login" && args[1] === "--device-auth") {
     let answer = `codex answer (sandbox=${args[args.indexOf("--sandbox") + 1]}, token env=${process.env.OC_RUNNER_TOKEN ? "SET" : "unset"})`;
     if (args.includes("--model")) answer += ` model=${args[args.indexOf("--model") + 1]}`;
     if (args.includes("--config")) answer += ` config=${args[args.indexOf("--config") + 1]}`;
+    if (args.includes("--image")) {
+      const files = args[args.indexOf("--image") + 1].split(",");
+      answer += ` images=${files.map((f) => `${f}:${existsSync(f) ? readFileSync(f).length : "missing"}`).join(",")}`;
+    }
     if (prompt.includes("LEAK")) answer += ` here is the login: ${readFileSync(join(home, "auth.json"), "utf8")}`;
     console.log("progress noise on stdout");
     if (out) writeFileSync(out, answer);

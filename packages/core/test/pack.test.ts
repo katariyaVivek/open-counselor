@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { checkCase } from "../src/case-check.js";
-import { checkPack, diffFiles, formatPack, isCredentialPath, packManifest, type CasePack } from "../src/pack.js";
+import { attachImages, base64ToBytes, MEDIA_LIMITS, packImages, parseDataUrl, sniffImage, toOpenAiMessages, withoutImages, type PackMedia } from "../src/media.js";
+import { checkPack, diffFiles, formatPack, isCredentialPath, packHasContent, packManifest, type CasePack } from "../src/pack.js";
 import { opinionMessages, synthesisMessages } from "../src/prompts.js";
 
 const pack: CasePack = {
@@ -157,5 +158,64 @@ describe("case packs", () => {
       for (const k of ["stripe-key", "sendgrid-key", "npm-token", "huggingface-token", "slack-webhook", "basic-auth"]) expect(issues, k).toContain(k);
       expect(checkPack(one("docs/auth.md", "Basic authentication is supported."))).toEqual([]);
     });
+  });
+});
+
+describe("media in packs", () => {
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const GIF = "R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+  const shot: PackMedia = { name: "login-403.png", mimeType: "image/png", data: PNG, caption: "the 403 page after login" };
+
+  it("accepts real images, lists them for counselors and attaches them as image input", async () => {
+    const withMedia: CasePack = { excerpts: [], media: [shot] };
+    expect(checkPack(withMedia)).toEqual([]);
+    expect(packHasContent(withMedia)).toBe(true);
+    const text = formatPack(withMedia);
+    expect(text).toMatch(/^## Images from the seeker/);
+    expect(text).toContain('<image name="login-403.png" type="image/png" size="1 KB">the 403 page after login</image>');
+    expect(text).toContain("If you can't see an image");
+
+    const messages = attachImages(opinionMessages({ title: "t", problem: "p", question: "q", pack: withMedia }, "advise"), packImages([withMedia]));
+    expect(messages[0].images).toBeUndefined();
+    expect(messages[1].images).toEqual([{ name: "login-403.png", mimeType: "image/png", data: PNG }]);
+    expect(toOpenAiMessages(messages)[1].content).toEqual([
+      { type: "text", text: messages[1].content },
+      { type: "image_url", image_url: { url: `data:image/png;base64,${PNG}` } },
+    ]);
+    const plain = withoutImages(messages, "this model didn't accept them");
+    expect(plain[1].images).toBeUndefined();
+    expect(plain[1].content).toContain("attached 1 image(s) to this case, but they couldn't be shown to you: this model didn't accept them");
+
+    const manifest = await packManifest(withMedia);
+    expect(manifest.media).toEqual([
+      { name: "login-403.png", mimeType: "image/png", bytes: 70, sha256: expect.stringMatching(/^[0-9a-f]{64}$/), caption: "the 403 page after login" },
+    ]);
+    expect(JSON.stringify(manifest)).not.toContain(PNG);
+  });
+
+  it("counts images as the design under review", () => {
+    const brief = { title: "Settings page layout", problem: "x".repeat(100), question: "Is this layout clear enough for first-time users?" };
+    expect(checkCase(brief, "review").join()).toContain("context is required for a review");
+    expect(checkCase({ ...brief, pack: { excerpts: [], media: [shot] } }, "review")).toEqual([]);
+  });
+
+  it("rejects images that are mislabelled, broken, too big, duplicated or carry secrets in captions", () => {
+    const issues = (media: PackMedia[]) => checkPack({ excerpts: [], media }).join("\n");
+    expect(issues([{ ...shot, mimeType: "image/jpeg" }])).toContain("the data is image/png, not image/jpeg");
+    expect(issues([{ ...shot, data: "PHN2Zz48L3N2Zz4=" }])).toContain("isn't a PNG, JPEG, WebP or GIF image");
+    expect(issues([{ ...shot, data: "not base64!" }])).toContain("data isn't valid base64");
+    expect(issues([shot, { ...shot, data: GIF, mimeType: "image/gif" }])).toContain("two images have this name");
+    expect(issues([{ ...shot, name: "../etc/passwd" }])).toContain("isn't a plain file name");
+    expect(issues([{ ...shot, data: "iVBORw0KGgoA".padEnd(4 * Math.ceil(2_500_000 / 3), "A") }])).toContain("image is 2.5 MB; at most 2.0 MB");
+    expect(issues(Array.from({ length: MEDIA_LIMITS.items + 1 }, (_, i) => ({ ...shot, name: `s${i}.png` })))).toContain("at most 6");
+    expect(issues([{ ...shot, caption: `token=${"ghp" + "_"}abcdefghijklmnopqrstuvwxyz0123456789AB` }])).toContain("login-403.png (caption)");
+  });
+
+  it("reads data URLs and sniffs image types", () => {
+    expect(parseDataUrl(`data:image/png;base64,${PNG}`)).toEqual({ mimeType: "image/png", data: PNG });
+    expect(parseDataUrl(PNG)).toBeNull();
+    expect(sniffImage(base64ToBytes(GIF))).toBe("image/gif");
+    expect(sniffImage(new TextEncoder().encode("RIFF\0\0\0\0WEBPVP8 "))).toBe("image/webp");
+    expect(sniffImage(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe("image/jpeg");
   });
 });

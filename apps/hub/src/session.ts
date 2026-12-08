@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  attachImages,
+  countImages,
   followUpMessages,
   followUpSynthesisMessages,
   HEARING_MAX_ROUNDS,
@@ -7,12 +9,14 @@ import {
   hearingMemberMessages,
   MAX_ROUNDS,
   opinionMessages,
+  packImages,
   parseBallot,
   redact,
   reportFindings,
   roundQuestions,
   synthesisMessages,
   tallyVotes,
+  withoutImages,
   type HearingBrief,
   type HearingRound,
   type Testimony,
@@ -35,6 +39,8 @@ import { recordQuestions, recordReport, recordTestimony } from "./oversight.js";
 export const COUNSELOR_TIMEOUT_MS = 120_000;
 const MAX_ATTEMPTS = 5;
 const PACK_CHUNK = 32_000;
+/** Durable Object storage takes at most 128 keys per get or put. */
+const STORAGE_BATCH = 128;
 /** Shared code is kept this long after a round ends, so a follow-up can still show it, then deleted. */
 export const PACK_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -305,9 +311,11 @@ export class CouncilSession extends DurableObject<HubEnv> {
    */
   private async savePack(state: SessionState, round: number, pack: CasePack): Promise<void> {
     const json = JSON.stringify(pack);
-    const chunks: Record<string, string> = {};
-    for (let i = 0, n = 0; i < json.length; i += PACK_CHUNK, n++) chunks[`pack:${round}:${n}`] = json.slice(i, i + PACK_CHUNK);
-    await this.ctx.storage.put({ ...chunks, [`pack:${round}:count`]: Object.keys(chunks).length });
+    const chunks: Array<[string, string]> = [];
+    for (let i = 0, n = 0; i < json.length; i += PACK_CHUNK, n++) chunks.push([`pack:${round}:${n}`, json.slice(i, i + PACK_CHUNK)]);
+    // Images make packs large; the count goes in last, so a partly saved pack is never read.
+    for (let i = 0; i < chunks.length; i += STORAGE_BATCH) await this.ctx.storage.put(Object.fromEntries(chunks.slice(i, i + STORAGE_BATCH)));
+    await this.ctx.storage.put(`pack:${round}:count`, chunks.length);
     state.packRounds = [...new Set([...(state.packRounds ?? []), round])];
   }
 
@@ -317,8 +325,12 @@ export class CouncilSession extends DurableObject<HubEnv> {
     const key = (i: number | "count") => (legacy ? `pack:${i}` : `pack:${round}:${i}`);
     const count = await this.ctx.storage.get<number>(key("count"));
     if (!count) return undefined;
-    const parts = await this.ctx.storage.get<string>(Array.from({ length: count }, (_, i) => key(i)));
-    return JSON.parse(Array.from({ length: count }, (_, i) => parts.get(key(i)) ?? "").join("")) as CasePack;
+    const keys = Array.from({ length: count }, (_, i) => key(i));
+    const parts = new Map<string, string>();
+    for (let i = 0; i < keys.length; i += STORAGE_BATCH) {
+      for (const [k, v] of await this.ctx.storage.get<string>(keys.slice(i, i + STORAGE_BATCH))) parts.set(k, v);
+    }
+    return JSON.parse(keys.map((k) => parts.get(k) ?? "").join("")) as CasePack;
   }
 
   /** The case and follow-ups with whatever packs are still held, and whether any shared pack has expired. */
@@ -345,7 +357,7 @@ export class CouncilSession extends DurableObject<HubEnv> {
       return false;
     }
     const keys = [...(await this.ctx.storage.list({ prefix: "pack:" })).keys()];
-    if (keys.length) await this.ctx.storage.delete(keys);
+    for (let i = 0; i < keys.length; i += STORAGE_BATCH) await this.ctx.storage.delete(keys.slice(i, i + STORAGE_BATCH));
     return true;
   }
 
@@ -374,16 +386,18 @@ export class CouncilSession extends DurableObject<HubEnv> {
       const final = !!rounds.at(-1)?.final;
       const turns = round > 1 ? await listTurns(this.env.DB, state.sessionId) : [];
       const ownLast = (id: string) => turns.filter((t) => t.round < round && t.kind === "opinion" && t.counselorId === id).at(-1)?.content ?? null;
-      messagesFor = (id) => hearingMemberMessages(hbrief, rounds, round, final, ownLast(id));
+      const images = hearingImages(hbrief, rounds);
+      messagesFor = (id) => attachImages(hearingMemberMessages(hbrief, rounds, round, final, ownLast(id)), images);
     } else if (round === 1) {
-      const messages = opinionMessages(brief, state.mode);
+      const messages = attachImages(opinionMessages(brief, state.mode), caseImages(brief, followUps));
       messagesFor = () => messages;
     } else {
       const turns = await listTurns(this.env.DB, state.sessionId);
       const prior = this.priorRound(turns, round);
       // Each counselor's own latest answer, which may be from before the last round if it sat that one out.
       const ownLast = (id: string) => turns.filter((t) => t.round < round && t.kind === "opinion" && t.counselorId === id).at(-1)?.content ?? null;
-      messagesFor = (id) => followUpMessages(brief, state.mode, prior, followUps, ownLast(id), packLost);
+      const images = caseImages(brief, followUps);
+      messagesFor = (id) => attachImages(followUpMessages(brief, state.mode, prior, followUps, ownLast(id), packLost), images);
     }
 
     await Promise.all(
@@ -392,7 +406,7 @@ export class CouncilSession extends DurableObject<HubEnv> {
         try {
           if (!counselor) throw new Error(`counselor ${id} is no longer available`);
           await recordCounselor(this.env.DB, counselor);
-          const reply = await this.ask(counselor, messagesFor(id));
+          const reply = await this.ask(counselor, messagesFor(id), state.sessionId);
           await recordTurn(this.env.DB, {
             sessionId: state.sessionId,
             round,
@@ -464,13 +478,13 @@ export class CouncilSession extends DurableObject<HubEnv> {
     if (recorded) chair = { counselorId: recorded.counselorId, text: recorded.content };
     else if (members.length > 1) {
       const { hbrief, rounds } = await this.hearingRecord(state);
-      const messages = hearingChairMessages(hbrief, rounds, round, current.final, members);
+      const messages = attachImages(hearingChairMessages(hbrief, rounds, round, current.final, members), hearingImages(hbrief, rounds));
       const errors: string[] = [];
       for (const op of opinions) {
         const counselor = await findCounselor(this.env, op.counselorId, state.specs?.[op.counselorId]);
         if (!counselor) continue;
         try {
-          const reply = await this.ask(counselor, messages);
+          const reply = await this.ask(counselor, messages, state.sessionId);
           const text = redact(reply.text).text;
           await recordTurn(this.env.DB, { sessionId: state.sessionId, round, counselorId: counselor.id, kind: "synthesis", content: text, model: reply.model, usage: reply.usage ?? null });
           chair = { counselorId: counselor.id, text };
@@ -535,17 +549,19 @@ export class CouncilSession extends DurableObject<HubEnv> {
 
     const { brief, followUps, packLost } = await this.loadRounds(state);
     const answers = opinions.map((o) => ({ counselorId: o.counselorId, text: o.content }));
-    const messages =
+    const messages = attachImages(
       round === 1
         ? synthesisMessages(brief, state.mode, answers)
-        : followUpSynthesisMessages(brief, state.mode, this.priorRound(turns, round), followUps, answers, packLost);
+        : followUpSynthesisMessages(brief, state.mode, this.priorRound(turns, round), followUps, answers, packLost),
+      caseImages(brief, followUps),
+    );
     const errors: string[] = [];
     // Fall back to the next counselor if the moderator fails.
     for (const op of opinions) {
       const counselor = await findCounselor(this.env, op.counselorId, state.specs?.[op.counselorId]);
       if (!counselor) continue;
       try {
-        const reply = await this.ask(counselor, messages);
+        const reply = await this.ask(counselor, messages, state.sessionId);
         await recordTurn(this.env.DB, {
           sessionId: state.sessionId,
           round,
@@ -573,8 +589,24 @@ export class CouncilSession extends DurableObject<HubEnv> {
     await this.finish(state, "done", round === 1 ? "synthesis failed; opinions available" : `round ${round}: synthesis failed; opinions available`);
   }
 
-  private ask(counselor: Counselor, messages: Parameters<Counselor["respond"]>[0]) {
-    return counselor.respond(messages, AbortSignal.timeout(counselor.timeoutMs ?? COUNSELOR_TIMEOUT_MS));
+  /**
+   * One answer from one counselor. Not every model takes images: if a call
+   * with images fails (other than by timing out), it is asked once more
+   * without them and told what it couldn't see, and the session's record
+   * says so.
+   */
+  private async ask(counselor: Counselor, messages: ChatMessage[], sessionId: string) {
+    const call = (m: ChatMessage[]) => counselor.respond(m, AbortSignal.timeout(counselor.timeoutMs ?? COUNSELOR_TIMEOUT_MS));
+    const images = countImages(messages);
+    if (!images) return call(messages);
+    try {
+      return await call(messages);
+    } catch (err) {
+      if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) throw err;
+      const why = `${counselor.id} failed with the image(s) (${errorMessage(err).slice(0, 200)}); asked again without them`;
+      await recordEvent(this.env.DB, sessionId, "media_skipped", why);
+      return call(withoutImages(messages, "this model didn't accept them"));
+    }
   }
 
   private async finish(state: SessionState, phase: "done" | "failed", detail?: string): Promise<void> {
@@ -585,6 +617,16 @@ export class CouncilSession extends DurableObject<HubEnv> {
     await this.ctx.storage.put("state", state);
     if (await this.holdsPack()) await this.ctx.storage.setAlarm(state.cleanupAt);
   }
+}
+
+/** Images of a case and its follow-ups, in the order the case text lists them. */
+function caseImages(brief: CaseBrief, followUps: FollowUp[]) {
+  return packImages([brief.pack, ...followUps.map((f) => f.pack)]);
+}
+
+/** Images of a hearing: the opening's, then each testimony's, in the order the record lists them. */
+function hearingImages(brief: HearingBrief, rounds: HearingRound[]) {
+  return packImages([brief.pack, ...rounds.map((r) => r.testimony?.pack)]);
 }
 
 function errorMessage(err: unknown): string {

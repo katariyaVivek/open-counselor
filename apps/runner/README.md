@@ -23,6 +23,13 @@ Oracle Cloud server: [`docs/runner-oracle.md`](../../docs/runner-oracle.md).
   starts the CLI in a fresh, empty temp folder with the prompt on stdin:
   `codex exec --sandbox read-only --ephemeral --model <m> --config model_reasoning_effort="<e>" --output-last-message <file> -`.
   It scrubs secrets from the answer, sends it back and deletes the folder.
+- **Shows counselors the seeker's images.** Images that come with a turn are
+  checked (PNG, JPEG, WebP or GIF by their bytes, within the hub's size limits),
+  written into the turn's temp folder as `image-1.png`, ... and passed as
+  `codex exec --image image-1.png,image-2.jpg ...` or as `@image-1.png`
+  references in Gemini CLI's prompt. Runners before 0.3.0 ignore images; the
+  case text still lists them, and counselors are told to say when they can't
+  see one. Update the runner to show them.
 
 Up to `OC_MAX_CONCURRENCY` turns run at once; each is killed after the hub's
 timeout (about 4.5 minutes).

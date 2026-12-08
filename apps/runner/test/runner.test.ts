@@ -11,6 +11,8 @@ import { loadSecrets, scrub } from "../src/secrets.js";
 
 const FAKE_CODEX = join(import.meta.dirname, "fixtures/fake-codex.mjs");
 const FAKE_GEMINI = join(import.meta.dirname, "fixtures/fake-gemini.mjs");
+const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const GIF_1PX = "R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
 
 describe("CLI adapters", () => {
   it("passes the model and reasoning effort to codex", async () => {
@@ -30,6 +32,20 @@ describe("CLI adapters", () => {
   it("runs gemini in plan mode and parses JSON output", async () => {
     const text = await runAdapter(geminiCliAdapter(FAKE_GEMINI), "case text", 10_000);
     expect(text).toMatch(/^gemini answer \(mode=plan, got 9 chars\)$/);
+  });
+
+  it("hands a turn's images to codex and gemini as files in the working directory", async () => {
+    const png = { name: "shot.png", mimeType: "image/png", data: PNG_1PX };
+    const gif = { name: "chart.gif", mimeType: "image/gif", data: GIF_1PX };
+    expect(await runAdapter(codexAdapter(FAKE_CODEX), "case", 10_000, [png, gif])).toBe(
+      `codex answer (sandbox=read-only, token env=unset) images=image-1.png:${Buffer.from(PNG_1PX, "base64").length},image-2.gif:${Buffer.from(GIF_1PX, "base64").length}`,
+    );
+    expect(await runAdapter(geminiCliAdapter(FAKE_GEMINI), "case", 10_000, [png])).toMatch(/files @image-1\.png:ok\)$/);
+  });
+
+  it("refuses images that aren't what they claim to be", async () => {
+    await expect(runAdapter(codexAdapter(FAKE_CODEX), "case", 10_000, [{ name: "x.png", mimeType: "image/png", data: GIF_1PX }])).rejects.toThrow(/not a image\/png/);
+    await expect(runAdapter(codexAdapter(FAKE_CODEX), "case", 10_000, [{ name: "x.svg", mimeType: "image/svg+xml", data: "PHN2Zz4=" }])).rejects.toThrow(/unsupported type/);
   });
 
   it("surfaces gemini JSON errors", async () => {

@@ -1,13 +1,15 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { base64ToBytes, MEDIA_LIMITS, MEDIA_TYPES, sniffImage, type ChatImage } from "@open-counselor/core";
 
 /**
  * Subscription CLIs as counselors. Each turn runs the official CLI in a fresh,
  * empty temp directory, in read-only / answer-only mode, with the prompt on
- * stdin. The CLI keeps its own login; this code never reads it except to scrub
- * it from output (see secrets.ts).
+ * stdin. Images that come with a turn are written into that directory and
+ * handed to the CLI as files. The CLI keeps its own login; this code never
+ * reads it except to scrub it from output (see secrets.ts).
  */
 
 export interface RunResult {
@@ -19,8 +21,11 @@ export interface Adapter {
   id: string;
   /** Executable name or path. */
   bin: string;
-  /** Builds argv for one turn. `outFile` is a path the CLI may write its answer to. */
-  args(outFile: string): string[];
+  /**
+   * Builds argv for one turn. `outFile` is a path the CLI may write its answer
+   * to; `images` are file names in the turn's working directory.
+   */
+  args(outFile: string, images?: string[]): string[];
   /** Extracts the answer from what the CLI produced. */
   parse(stdout: string, outFileText: string | null): string;
 }
@@ -31,8 +36,10 @@ export function codexAdapter(bin = "codex", model?: string, effort?: string, id 
   return {
     id,
     bin,
-    args: (outFile) => [
+    args: (outFile, images = []) => [
       "exec",
+      // --image takes several values, so the next flag must follow it.
+      ...(images.length ? ["--image", images.join(",")] : []),
       "--skip-git-repo-check",
       "--sandbox",
       "read-only",
@@ -53,7 +60,7 @@ export function geminiCliAdapter(bin = "gemini", model?: string): Adapter {
   return {
     id: "gemini-cli",
     bin,
-    args: () => [
+    args: (_outFile, images = []) => [
       "--approval-mode",
       "plan",
       "--skip-trust",
@@ -61,7 +68,8 @@ export function geminiCliAdapter(bin = "gemini", model?: string): Adapter {
       "json",
       ...(model ? ["--model", model] : []),
       "--prompt",
-      PROMPT_TAIL,
+      // @file includes a file from the working directory in the prompt (images as images).
+      images.length ? `${PROMPT_TAIL} The images the case lists are attached, in order: ${images.map((f) => `@${f}`).join(" ")}` : PROMPT_TAIL,
     ],
     parse: (stdout) => {
       const start = stdout.indexOf("{");
@@ -125,11 +133,33 @@ export function childEnv(parent: NodeJS.ProcessEnv = process.env): NodeJS.Proces
   return env;
 }
 
-export async function runAdapter(adapter: Adapter, prompt: string, timeoutMs: number): Promise<string> {
+const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
+
+/**
+ * Checks a turn's images the way the hub does (the runner trusts nothing it
+ * is sent): known types, real image bytes, within the size limits.
+ */
+export function checkImages(images: ChatImage[]): Array<{ file: string; bytes: Uint8Array }> {
+  if (images.length > MEDIA_LIMITS.items * 3) throw new Error(`too many images (${images.length})`);
+  let total = 0;
+  return images.map((img, i) => {
+    if (!(MEDIA_TYPES as readonly string[]).includes(img.mimeType)) throw new Error(`image ${i + 1}: unsupported type`);
+    const bytes = base64ToBytes(img.data);
+    total += bytes.length;
+    if (bytes.length > MEDIA_LIMITS.bytes || total > MEDIA_LIMITS.totalBytes * 3) throw new Error(`image ${i + 1}: too large`);
+    if (sniffImage(bytes) !== img.mimeType) throw new Error(`image ${i + 1}: not a ${img.mimeType} image`);
+    return { file: `image-${i + 1}.${EXT[img.mimeType]}`, bytes };
+  });
+}
+
+export async function runAdapter(adapter: Adapter, prompt: string, timeoutMs: number, images: ChatImage[] = []): Promise<string> {
+  const files = checkImages(images);
   const dir = await mkdtemp(join(tmpdir(), `oc-${adapter.id}-`));
   const outFile = join(dir, ".answer.txt");
   try {
-    const res = await exec(adapter.bin, adapter.args(outFile), { input: prompt, cwd: dir, timeoutMs, env: childEnv() });
+    for (const f of files) await writeFile(join(dir, f.file), f.bytes);
+    const names = files.map((f) => f.file);
+    const res = await exec(adapter.bin, adapter.args(outFile, names), { input: prompt, cwd: dir, timeoutMs, env: childEnv() });
     if (res.timedOut) throw new Error(`${adapter.id} timed out after ${Math.round(timeoutMs / 1000)}s`);
     if (res.code !== 0) {
       const tail = (res.stderr || res.stdout).trim().split("\n").slice(-6).join("\n").slice(-800);

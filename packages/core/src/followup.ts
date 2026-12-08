@@ -1,5 +1,5 @@
 import { COUNSELOR_RULES, formatCase, MODE_INSTRUCTIONS } from "./prompts.js";
-import { formatPack, type CasePack } from "./pack.js";
+import { formatPack, packHasContent, type CasePack } from "./pack.js";
 import type { CaseBrief, ChatMessage, Mode } from "./types.js";
 
 /**
@@ -20,7 +20,7 @@ export interface FollowUp {
   notes?: string;
   /** A sharper question for this round; defaults to the original one. */
   question?: string;
-  /** More code. Never stored; only its manifest is. */
+  /** More code or images. Never stored; only its manifest is. */
   pack?: CasePack;
 }
 
@@ -28,11 +28,11 @@ const len = (s: string | undefined) => (s ?? "").trim().length;
 
 /** A follow-up must bring something new. Returns what's missing; empty means it can go. */
 export function checkFollowUp(f: FollowUp): string[] {
-  const packed = !!f.pack && (f.pack.excerpts.length > 0 || len(f.pack.diff) > 0);
+  const packed = packHasContent(f.pack);
   if (len(f.evidence) >= 20 || packed || len(f.notes) >= 40) return [];
   return [
     "a follow-up needs new evidence: paste what the council asked for (stack trace, request headers, test output, logs) in evidence, " +
-      "add code in pack, or explain in notes (40+ characters) what you found or why it can't be fetched.",
+      "add code or screenshots in pack, or explain in notes (40+ characters) what you found or why it can't be fetched.",
   ];
 }
 
@@ -40,7 +40,7 @@ function formatFollowUp(f: FollowUp, latest: boolean): string {
   const parts = [`## Round ${f.round}: what the seeker brought back`];
   if (f.notes) parts.push(`### Seeker's notes\n${f.notes}`);
   if (f.evidence) parts.push(`### Evidence (verbatim, from the seeker's environment)\n${f.evidence}`);
-  if (f.pack && (f.pack.excerpts.length || f.pack.diff)) parts.push(formatPack(f.pack).replace(/^## /, "### "));
+  if (packHasContent(f.pack)) parts.push(formatPack(f.pack).replace(/^## /, "### "));
   if (f.question && latest) parts.push(`### Question for this round\n${f.question}`);
   return parts.join("\n\n");
 }

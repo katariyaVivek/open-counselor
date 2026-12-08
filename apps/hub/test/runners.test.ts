@@ -150,6 +150,24 @@ describe("runners and the council", () => {
     r.ws.close(1000, "done");
   });
 
+  it("sends a case's images to the runner with the turn", async () => {
+    const p = await panel();
+    const r = await connectRunner(TEST_RUNNER_TOKEN);
+    await r.welcome;
+    await p.post("/panel/council/add", { source: "cli:codex", model: "fake-big", effort: "high", in_default: "0" });
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const client = await mcp();
+    const res = await client.callTool({
+      name: "convene",
+      arguments: { ...kase, counselors: ["fake-big-high", "mock-a"], pack: { media: [{ name: "chart.png", data: png }] }, wait_seconds: 20 },
+    });
+    expect((res.structuredContent as Structured).opinions.find((o) => o.counselor === "fake-big-high")?.kind).toBe("opinion");
+    const user = r.turns[0].messages.find((m) => m.role === "user")!;
+    expect(user.images).toEqual([{ name: "chart.png", mimeType: "image/png", data: png }]);
+    expect(user.content).toContain('<image name="chart.png" type="image/png"');
+    r.ws.close(1000, "done");
+  });
+
   it("won't start a follow-up while the council is still working", async () => {
     const p = await panel();
     const r = await connectRunner(TEST_RUNNER_TOKEN, { onTurn: () => {} }); // never answers

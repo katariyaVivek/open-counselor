@@ -1,8 +1,9 @@
+import { checkMedia, formatMedia, mediaManifest, type MediaManifestEntry, type PackMedia } from "./media.js";
 import { ASSIGNED_SECRET, PLACEHOLDER, redact, REFERENCE, SECRET_NAME } from "./redact.js";
 
 /**
- * Case packs: the code the seeker is looking at, shared with every counselor
- * so advisor and seeker judge the same thing. A pack is checked before it goes
+ * Case packs: the code the seeker is looking at (and any images: screenshots,
+ * diagrams), shared with every counselor so advisor and seeker judge the same thing. A pack is checked before it goes
  * anywhere: likely credentials and credential files are rejected (not
  * redacted), so the seeker removes them. Only a manifest (paths, line ranges,
  * sizes, checksums) is kept permanently; the content lives only as long as
@@ -28,6 +29,13 @@ export interface CasePack {
   diff?: string;
   /** What the seeker left out: untracked files, truncated output, files too big to include. */
   notes?: string;
+  /** Screenshots, diagrams, charts: shown to counselors as images. */
+  media?: PackMedia[];
+}
+
+/** Whether a pack has anything to show counselors (code, a diff or images). */
+export function packHasContent(pack: CasePack | undefined): pack is CasePack {
+  return !!pack && (pack.excerpts.length > 0 || !!pack.diff?.trim() || (pack.media?.length ?? 0) > 0);
 }
 
 export interface PackManifest {
@@ -36,6 +44,9 @@ export interface PackManifest {
   excerpts: Array<{ path: string; startLine: number; endLine: number; chars: number; sha256: string; why?: string }>;
   diff?: { files: string[]; chars: number; sha256: string };
   notes?: string;
+  /** Images shared; absent when there were none. */
+  media?: MediaManifestEntry[];
+  /** Characters of code and diff (images are counted in media). */
   totalChars: number;
 }
 
@@ -241,6 +252,11 @@ export function checkPack(pack: CasePack): string[] {
   for (const [name, value] of [["repo", pack.repo], ["notes", pack.notes]] as const) {
     if (value) secrets.push(...secretLines(value, () => name, () => null));
   }
+  if (pack.media?.length) {
+    const media = checkMedia(pack.media, (text, where) => secretLines(text, () => where, () => null));
+    issues.push(...media.issues);
+    secrets.push(...media.secrets);
+  }
   if (total > PACK_LIMITS.totalChars) issues.push(`pack is ${total} characters in all; at most ${PACK_LIMITS.totalChars}. Trim excerpts to the lines that matter.`);
 
   if (credentialFiles.length) {
@@ -278,6 +294,7 @@ export async function packManifest(pack: CasePack): Promise<PackManifest> {
     excerpts,
     ...(pack.diff ? { diff: { files: diffFiles(pack.diff), chars: pack.diff.length, sha256: await sha256(pack.diff) } } : {}),
     ...(pack.notes ? { notes: pack.notes } : {}),
+    ...(pack.media?.length ? { media: await mediaManifest(pack.media) } : {}),
     totalChars: excerpts.reduce((n, e) => n + e.chars, 0) + (pack.diff?.length ?? 0),
   };
 }
@@ -286,8 +303,15 @@ const attr = (s: string) => s.replace(/[&"<>]/g, (c) => ({ "&": "&amp;", '"': "&
 /** Keeps pack content from closing the tags it is wrapped in. */
 const fence = (s: string) => s.replace(/<\/(file|diff)>/gi, "<\\/$1>");
 
-/** The pack as counselors see it: numbered lines, wrapped as data. */
+/** The pack as counselors see it: numbered lines, wrapped as data; images listed (they travel as image input). */
 export function formatPack(pack: CasePack): string {
+  const code = pack.excerpts.length > 0 || !!pack.diff;
+  if (!code) {
+    const parts = ["## Images from the seeker"];
+    if (pack.media?.length) parts.push(formatMedia(pack.media));
+    if (pack.notes) parts.push(`Left out by the seeker: ${pack.notes}`);
+    return parts.join("\n\n");
+  }
   const parts = ["## Code from the seeker's repository"];
   const base = [pack.repo, pack.commit ? `commit ${pack.commit}` : ""].filter(Boolean).join(" at ");
   if (base) parts.push(`Base: ${base}${pack.diff ? " (the diff below is on top of it)" : ""}.`);
@@ -303,6 +327,7 @@ export function formatPack(pack: CasePack): string {
     parts.push(`<file path="${attr(e.path)}" lines="${e.startLine}-${end}"${e.why ? ` why="${attr(e.why)}"` : ""}>\n${fence(body)}\n</file>`);
   }
   if (pack.diff) parts.push(`<diff>\n${fence(pack.diff.replace(/\n$/, ""))}\n</diff>`);
+  if (pack.media?.length) parts.push(formatMedia(pack.media));
   if (pack.notes) parts.push(`Left out by the seeker: ${pack.notes}`);
   return parts.join("\n\n");
 }
