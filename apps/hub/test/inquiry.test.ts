@@ -82,7 +82,7 @@ describe("inquiries", () => {
     const p = await panel();
     const a = await agent("inquiry-witness");
 
-    const res = await p.post("/panel/oversight/subpoena", { witness: a.name, project: "", repo: "https://github.com/acme/relay/tree/main", scope: "The retry worker worries me.", deadline: "" });
+    const res = await p.post("/panel/oversight/subpoena", { witness: "drafted-for", project: "", repo: "https://github.com/acme/relay/tree/main", scope: "The retry worker worries me.", deadline: "" });
     expect(flashOf(res)).toContain("The committee is examining github.com/acme/relay");
     const id = /#inquiry-([0-9a-f-]{36})/.exec(res.headers.get("location") ?? "")?.[1];
     expect(id).toBeTruthy();
@@ -107,19 +107,25 @@ describe("inquiries", () => {
     expect(inq.draft?.questions[0].cite).toBe("src/retry.ts:3");
 
     const page = await (await p.get("/panel/oversight")).text();
+    const session = await (await p.get(`/panel/s/${id}`)).text();
+    expect(session).toContain("An inquiry into github.com/acme/relay");
+    expect(session).toContain("files fetched for the committee");
+    expect(session).not.toContain("the seeker followed up");
     expect(page).toContain("draft ready");
     expect(page).toContain("src/config.ts:2");
     expect(page).toContain("Rotate any real credential");
     expect(page).toContain("OPENAI_API_KEY");
 
-    // The owner keeps one question and edits the scope.
-    const served = await p.post("/panel/oversight/inquiry/serve", { id: id!, scope: "The unbounded retry worker in src/retry.ts.", keep: "Q2", deadline: "" });
-    expect(flashOf(served)).toContain("Subpoena served with 1 question");
+    // The owner keeps one question and edits the scope; a bad agent name is refused.
+    expect(flashOf(await p.post("/panel/oversight/inquiry/serve", { id: id!, witness: "two words", scope: "The unbounded retry worker in src/retry.ts.", keep: "Q2" }))).toContain("Name the agent");
+    const served = await p.post("/panel/oversight/inquiry/serve", { id: id!, witness: a.name, scope: "The unbounded retry worker in src/retry.ts.", keep: "Q2", deadline: "" });
+    expect(flashOf(served)).toContain(`Subpoena served to ${a.name} with 1 question`);
     expect(flashOf(await p.post("/panel/oversight/inquiry/serve", { id: id!, scope: "The unbounded retry worker again.", keep: "Q1" }))).toContain("served");
     const after = await getInquiry(db, id!);
     expect(after?.status).toBe("served");
     const sub = (await getSubpoena(db, after!.subpoenaId!))!;
-    expect(sub).toMatchObject({ repo: "acme/relay", sha: SHA, scope: "The unbounded retry worker in src/retry.ts.", inquiryId: id });
+    // Served to a different agent than it was drafted for.
+    expect(sub).toMatchObject({ witness: a.name, repo: "acme/relay", sha: SHA, scope: "The unbounded retry worker in src/retry.ts.", inquiryId: id });
     expect(sub.questions.map((q) => [q.id, q.cite])).toEqual([["Q1", "src/config.ts:2"]]);
 
     // The witness sees the questions and must answer them with its opening statement.

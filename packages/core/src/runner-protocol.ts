@@ -1,4 +1,4 @@
-import { FILE_STATUSES, SHA, type SnapshotSummary } from "./repo.js";
+import { FILE_STATUSES, SHA, type Exhibit, type SnapshotSummary } from "./repo.js";
 import type { ChatMessage, CounselorReply } from "./types.js";
 
 /**
@@ -92,11 +92,7 @@ export interface PingMessage {
 }
 
 /** A file of a snapshot, redacted, or why it isn't shown. */
-export interface RepoFile {
-  path: string;
-  text?: string;
-  withheld?: string;
-}
+export type RepoFile = Exhibit;
 
 /** What a snapshot job returns: the summary, the digest, the text files that can be asked for, and those the digest shows in full. */
 export interface SnapshotPayload {

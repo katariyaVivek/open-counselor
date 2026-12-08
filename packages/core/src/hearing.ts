@@ -1,5 +1,5 @@
 import { formatPack, packHasContent, type CasePack } from "./pack.js";
-import { formatRepoEvidence } from "./repo.js";
+import { formatRepoEvidence, type Exhibit } from "./repo.js";
 import type { ChatMessage } from "./types.js";
 
 /**
@@ -46,7 +46,7 @@ export interface HearingBrief {
   /** The owner's concerns, when the committee drafted the subpoena from a repository review. */
   concerns?: string;
   /** Repository evidence fetched independently of the witness, pinned to one commit. */
-  repo?: { repo: string; sha: string; digest: string; exhibits?: Array<{ path: string; text?: string; withheld?: string }> };
+  repo?: { repo: string; sha: string; digest: string; exhibits?: Exhibit[] };
   /** Questions the subpoena put to the witness (Q1..Qn), drafted by the committee. */
   subpoenaQuestions?: HearingQuestion[];
   /** The witness's answers to them, given with its opening statement. */

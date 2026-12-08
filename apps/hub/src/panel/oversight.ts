@@ -97,10 +97,12 @@ async function serve(env: HubEnv, form: FormData): Promise<Response> {
   const deadline = str(form, "deadline", 10);
   if (!UUID.test(id)) return back(HOME, { err: "Unknown inquiry." });
   if (deadline && !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) return back(`${HOME}#inquiry-${id}`, { err: "Pick a valid deadline date, or leave it empty." });
+  const witness = str(form, "witness", 40);
+  if (witness && !AGENT_NAME.test(witness)) return back(`${HOME}#inquiry-${id}`, { err: "Name the agent to subpoena (letters, digits, dot, dash or underscore)." });
   const keep = form.getAll("keep").map(String).filter((q) => /^Q\d{1,3}$/.test(q));
-  const r = await serveInquiry(env.DB, id, { scope: str(form, "scope", 4_000), keep, deadline: deadline ? `${deadline}T23:59:59.000Z` : null });
+  const r = await serveInquiry(env.DB, id, { scope: str(form, "scope", 4_000), keep, deadline: deadline ? `${deadline}T23:59:59.000Z` : null, witness: witness || undefined });
   if (!r.ok) return back(`${HOME}#inquiry-${id}`, { err: r.error });
-  return back(HOME, { ok: `Subpoena served with ${keep.length} question(s). The agent sees it on its next call and can't convene until the committee reports.` });
+  return back(HOME, { ok: `Subpoena served to ${r.witness} with ${keep.length} question(s). It sees it on its next call and can't convene until the committee reports.` });
 }
 
 async function discard(env: HubEnv, form: FormData): Promise<Response> {
@@ -229,6 +231,7 @@ function inquiryCard(i: InquiryInfo): Raw {
     ${i.status === "drafted" && i.draft
       ? html`<form method="post" action="${HOME}/inquiry/serve" class="stack">
           <input type="hidden" name="id" value="${i.id}">
+          <label>Agent to subpoena (the questions were drafted for ${i.witness}; the scope may name it)<input type="text" name="witness" list="agents" required value="${i.witness}" pattern="[A-Za-z0-9._\\-]{1,40}"></label>
           <label>Scope of the subpoena (edit before serving if you like)<textarea name="scope" required minlength="20">${i.draft.scope}</textarea></label>
           ${i.draft.questions.length
             ? html`<div><b>Questions the witness must answer</b> <span class="small muted">(untick any you don't want to ask)</span>
@@ -237,7 +240,7 @@ function inquiryCard(i: InquiryInfo): Raw {
                 )}</div>`
             : html`<div class="small muted">The committee proposed no questions; the hearing would start from the scope alone.</div>`}
           <label>Deadline (optional)<input type="date" name="deadline" value="${i.deadline?.slice(0, 10) ?? ""}"></label>
-          <div class="controls"><button type="submit">Serve subpoena to ${i.witness}</button></div>
+          <div class="controls"><button type="submit">Serve subpoena</button></div>
         </form>
         <form method="post" action="${HOME}/inquiry/discard"><input type="hidden" name="id" value="${i.id}"><button class="small ghost">Discard draft</button></form>`
       : ""}

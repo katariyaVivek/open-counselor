@@ -132,8 +132,8 @@ export async function startInquiry(env: HubEnv, i: NewInquiry): Promise<{ ok: tr
 export async function serveInquiry(
   db: D1Database,
   id: string,
-  opts: { scope?: string; keep?: string[]; deadline?: string | null },
-): Promise<{ ok: true; subpoenaId: string } | { ok: false; error: string }> {
+  opts: { scope?: string; keep?: string[]; deadline?: string | null; witness?: string },
+): Promise<{ ok: true; subpoenaId: string; witness: string } | { ok: false; error: string }> {
   const inq = await getInquiry(db, id);
   if (!inq) return { ok: false, error: "No such inquiry." };
   if (inq.status !== "drafted" || !inq.draft || !inq.snapshot) return { ok: false, error: `This inquiry is ${inq.status}, so there is nothing to serve.` };
@@ -141,11 +141,12 @@ export async function serveInquiry(
   const questions: DraftQuestion[] = inq.draft.questions.filter((q) => !keep || keep.has(q.id)).map((q, n) => ({ ...q, id: `Q${n + 1}` }));
   const scope = (opts.scope ?? inq.draft.scope).trim();
   if (scope.length < 20) return { ok: false, error: "The scope needs at least 20 characters." };
+  const witness = opts.witness || inq.witness;
   const subpoenaId = crypto.randomUUID();
   try {
     await db.batch([
       subpoenaInsert(db, subpoenaId, {
-        witness: inq.witness,
+        witness,
         project: inq.project,
         scope,
         deadline: opts.deadline === undefined ? inq.deadline : opts.deadline,
@@ -156,8 +157,8 @@ export async function serveInquiry(
   } catch {
     return { ok: false, error: "This inquiry was already served." };
   }
-  await recordConfigEvent(db, "subpoena_issued", subpoenaId, { witness: inq.witness, project: inq.project, repo: inq.repo, sha: inq.snapshot.sha, inquiry: id });
-  return { ok: true, subpoenaId };
+  await recordConfigEvent(db, "subpoena_issued", subpoenaId, { witness, project: inq.project, repo: inq.repo, sha: inq.snapshot.sha, inquiry: id, ...(witness !== inq.witness ? { drafted_for: inq.witness } : {}) });
+  return { ok: true, subpoenaId, witness };
 }
 
 export async function discardInquiry(db: D1Database, id: string): Promise<boolean> {

@@ -25,6 +25,8 @@ import { listConnectedApps } from "../oauth.js";
 import { flash as flashMessage } from "./forms.js";
 import { handleSettings } from "./settings.js";
 import { handleOversight } from "./oversight.js";
+import { getInquiry, type InquiryInfo } from "../inquiries.js";
+import { getHearing, type HearingInfo } from "../oversight.js";
 
 const PAGE_SIZE = 30;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -270,9 +272,19 @@ function manifestCard(m: PackManifest) {
   </div>`;
 }
 
-function followUpCard(f: FollowUpRecord) {
+/** What a session is, for labelling its rounds: an ordinary council, an oversight hearing, or an inquiry. */
+type SessionKind = { kind: "council" } | { kind: "hearing"; hearing: HearingInfo } | { kind: "inquiry"; inquiry: InquiryInfo };
+
+function followUpCard(f: FollowUpRecord, k: SessionKind) {
   const u = f.followUp;
-  return html`<h2>Round ${f.round}: what the seeker brought back</h2>
+  if (k.kind === "inquiry") {
+    return html`<h2>Round ${f.round}: files fetched for the committee</h2>
+      <div class="card">
+        <div class="meta"><span>${timeAgo(f.createdAt)}</span><span>fetched by the hub from the same commit, not by any agent</span><span>shown to: ${f.council.join(", ")}</span></div>
+        ${u.notes ? html`<p class="small">${u.notes}</p>` : ""}
+      </div>`;
+  }
+  return html`<h2>Round ${f.round}: ${k.kind === "hearing" ? "the witness's testimony" : "what the seeker brought back"}</h2>
     <div class="card">
       <div class="meta"><span>${timeAgo(f.createdAt)}</span><span>by ${f.seeker}</span><span>asked: ${f.council.join(", ")}</span></div>
       <dl class="brief">
@@ -290,12 +302,20 @@ async function sessionPage(env: HubEnv, sessionId: string, url: URL): Promise<Re
   if (!summary) {
     return page("Not found", html`<h1>Session not found</h1><p><a href="/panel">Back to sessions</a></p>`, { status: 404, nav: "sessions" });
   }
-  const [turns, extras, outcomes, followUps] = await Promise.all([
+  const [turns, extras, outcomes, followUps, inquiry, hearing] = await Promise.all([
     listTurns(env.DB, sessionId),
     sessionExtras(env.DB, sessionId, summary.caseId),
     listOutcomes(env.DB, sessionId),
     listFollowUps(env.DB, sessionId),
+    getInquiry(env.DB, sessionId),
+    getHearing(env.DB, sessionId),
   ]);
+  const k: SessionKind = inquiry ? { kind: "inquiry", inquiry } : hearing ? { kind: "hearing", hearing } : { kind: "council" };
+  const label = {
+    council: { synthesis: "Synthesis", opinions: "Opinions", round1: "the original case", later: "follow-up" },
+    hearing: { synthesis: "Chair", opinions: "Committee members", round1: "opening statement", later: "testimony" },
+    inquiry: { synthesis: "Chair's draft subpoena", opinions: "Committee members", round1: "survey of the repository", later: "review and proposed questions" },
+  }[k.kind];
   const ok = url.searchParams.get("ok")?.slice(0, 200);
   const err = url.searchParams.get("err")?.slice(0, 300);
   const status = statusFromEvent(summary.lastEvent);
@@ -310,9 +330,9 @@ async function sessionPage(env: HubEnv, sessionId: string, url: URL): Promise<Re
     const opinions = these.filter((t) => t.kind === "opinion" || (t.kind === "error" && t.counselorId !== "moderator"));
     const f = followUps.find((x) => x.round === round);
     return html`
-      ${f ? followUpCard(f) : ""}
-      ${synthesis.length ? html`<h2>${latest > 1 ? `Round ${round} synthesis` : "Synthesis"}</h2>${synthesis.map(turnCard)}` : ""}
-      <h2>${latest > 1 ? `Round ${round} opinions` : "Opinions"}</h2>
+      ${f ? followUpCard(f, k) : ""}
+      ${synthesis.length ? html`<h2>${latest > 1 ? `Round ${round}: ${label.synthesis.toLowerCase()}` : label.synthesis}</h2>${synthesis.map(turnCard)}` : ""}
+      <h2>${latest > 1 ? `Round ${round}: ${label.opinions.toLowerCase()}` : label.opinions}</h2>
       ${opinions.length ? opinions.map(turnCard) : html`<div class="card muted">No opinions yet.</div>`}`;
   };
   const earlier = Array.from({ length: latest - 1 }, (_, i) => latest - 1 - i);
@@ -321,7 +341,7 @@ async function sessionPage(env: HubEnv, sessionId: string, url: URL): Promise<Re
     summary.title,
     html`
       <p class="small"><a href="/panel">← Sessions</a></p>
-      <div class="meta">${statusPill(status)}<span class="pill mode">${summary.mode}</span><span>${timeAgo(summary.createdAt)}</span><span>by ${summary.seeker}</span></div>
+      <div class="meta">${statusPill(status)}<span class="pill mode">${summary.mode}</span><span>${timeAgo(summary.createdAt)}</span><span>${k.kind === "inquiry" ? "inquiry started by the owner" : `by ${summary.seeker}`}</span></div>
       <h1>${summary.title}</h1>
       <div class="meta"><span>Council: ${summary.council.join(", ")}</span></div>
       ${status === "running"
@@ -329,11 +349,15 @@ async function sessionPage(env: HubEnv, sessionId: string, url: URL): Promise<Re
         : ""}
       ${status === "failed" && summary.lastEventDetail ? html`<p class="notice">Failed: ${summary.lastEventDetail}</p>` : ""}
 
-      ${latest > 1 ? html`<p class="small muted">Round ${latest} of this session: the seeker followed up with evidence the council asked for. Earlier rounds are below.</p>` : ""}
+      ${k.kind === "inquiry"
+        ? html`<p class="small muted">An inquiry into github.com/${k.inquiry.repo}${k.inquiry.snapshot ? html` at <code>${k.inquiry.snapshot.sha.slice(0, 12)}</code>` : ""}: in round 1 the committee read a digest of the repository and asked for files; the hub fetched them from the same commit; in round 2 the members read them and proposed questions, and the chair drafted the subpoena. No agent takes part: ${k.inquiry.witness} sees nothing unless you serve the draft. <a href="/panel/oversight#inquiry-${k.inquiry.id}">Review the draft on Oversight</a>.</p>`
+        : k.kind === "hearing"
+          ? html`<p class="small muted">The raw record of an oversight hearing with ${k.hearing.witness} as witness. <a href="/panel/h/${k.hearing.id}">The hearing page</a> shows it question by question.</p>`
+          : latest > 1 ? html`<p class="small muted">Round ${latest} of this session: the seeker followed up with evidence the council asked for. Earlier rounds are below.</p>` : ""}
       ${roundSection(latest)}
       ${earlier.map(
         (r) => html`<details class="card">
-          <summary>Round ${r}${r === 1 ? " · the original case" : " · follow-up"}</summary>
+          <summary>Round ${r} · ${r === 1 ? label.round1 : label.later}</summary>
           ${roundSection(r)}
         </details>`,
       )}

@@ -130,6 +130,7 @@ var BASE64_LINE = /^\s*["'`]?([A-Za-z0-9+/]{40,}={0,2})["'`]?[,;)]?\s*$/;
 var BEGIN_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 var END_KEY = /-----END [A-Z ]*PRIVATE KEY-----/;
 var BLOCK_SCALAR2 = new RegExp(`${SECRET_NAME}["']?\\s*:\\s*[|>][-+]?\\s*$`, "i");
+var PACKAGE_FAMILY = /\b[A-Za-z][\w-]*(?:\.[\w-]+)+_(?:[\d.]+_(?:x64|x86|arm64|arm|neutral)_[\w~-]*_)?[0-9a-hjkmnp-tv-z]{13}\b/g;
 var SHORT_ASSIGNED = new RegExp(`${SECRET_NAME}["']?\\s*[:=]\\s*["']?([^\\s"'\`,;#]{4,})`, "gi");
 var BARE_IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 function lineSecretKinds(line, inCode = false) {
@@ -150,11 +151,11 @@ function lineSecretKinds(line, inCode = false) {
   for (const m of line.matchAll(SPACED_SECRET)) if (!PLACEHOLDER.test(m[1]) && !REFERENCE.test(m[1]) && !/^\$/.test(m[1])) kinds.add("assigned-secret");
   const b64 = BASE64_LINE.exec(line);
   if (b64 && entropy(b64[1]) >= 4.2) kinds.add("base64-block");
-  for (const m of line.matchAll(TOKEN)) {
+  for (const m of line.replace(PACKAGE_FAMILY, " ").matchAll(TOKEN)) {
     const t = m[0];
     if (UUID.test(t) || (t.match(/\//g)?.length ?? 0) >= 2) continue;
     if (/^[0-9a-fA-F]{32,}$/.test(t)) {
-      if (!HASH_CONTEXT.test(line) && line[m.index - 1] !== "@") kinds.add("hex-key");
+      if (!HASH_CONTEXT.test(line) && m.input[m.index - 1] !== "@") kinds.add("hex-key");
       continue;
     }
     if (WORDY.test(t) || t.split(/[-_]+/).every((p) => /^[A-Za-z]*$/.test(p) || /^\d*$/.test(p))) continue;
@@ -227,19 +228,29 @@ var SNAPSHOT_LIMITS = {
   digestChars: 9e4,
   exhibitChars: 12e4,
   exhibitFiles: 40,
-  /** One file shown in a digest or as an exhibit is cut after this many lines. */
-  fileLines: 600
+  /** One file shown in a digest or as an exhibit is cut after this many lines or characters, at a line end, and says so. */
+  fileLines: 2e3,
+  fileChars: 4e4
 };
 var attr = (s) => s.replace(/[&"<>]/g, (c) => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;", ">": "&gt;" })[c]);
 var fence = (s) => s.replace(/<\/(file|repository)>/gi, "<\\/$1>");
-function renderFile(path, text, maxLines = SNAPSHOT_LIMITS.fileLines) {
+function excerpt(text, maxLines = SNAPSHOT_LIMITS.fileLines, maxChars = SNAPSHOT_LIMITS.fileChars) {
   const lines = text.replace(/\n$/, "").split("\n");
-  const shown = lines.slice(0, maxLines);
-  const width = String(shown.length).length;
-  const body = shown.map((l, i) => `${String(i + 1).padStart(width)} | ${l}`).join("\n");
-  const cut = lines.length > shown.length ? `
-(cut: ${lines.length - shown.length} more lines not shown)` : "";
-  return `<file path="${attr(path)}" lines="1-${shown.length}" of="${lines.length}">
+  let chars = 0;
+  let n = 0;
+  while (n < lines.length && n < maxLines && chars + lines[n].length + 1 <= maxChars) chars += lines[n++].length + 1;
+  if (n === 0 && lines.length) return { text: lines[0].slice(0, maxChars), omitted: lines.length - 1 };
+  return { text: lines.slice(0, n).join("\n"), omitted: lines.length - n };
+}
+function renderFile(path, text, omitted = 0) {
+  const shown = excerpt(text);
+  const lines = shown.text.split("\n");
+  const total = lines.length + shown.omitted + omitted;
+  const width = String(lines.length).length;
+  const body = lines.map((l, i) => `${String(i + 1).padStart(width)} | ${l}`).join("\n");
+  const cut = total > lines.length ? `
+(cut: lines ${lines.length + 1}-${total} not shown, ${total - lines.length} line(s); don't assume what they contain)` : "";
+  return `<file path="${attr(path)}" lines="1-${lines.length}" of="${total}">
 ${fence(body)}${cut}
 </file>`;
 }
@@ -1082,13 +1093,13 @@ async function snapshotFiles(store, req, log) {
       out.push({ path, withheld: "missing from the runner's copy" });
       continue;
     }
-    const cut = text.split("\n").slice(0, SNAPSHOT_LIMITS.fileLines).join("\n");
-    if (used + cut.length > req.maxChars) {
+    const cut = excerpt(text);
+    if (used + cut.text.length > req.maxChars) {
       out.push({ path, withheld: "left out: the files asked for exceed what one round can show" });
       continue;
     }
-    used += cut.length;
-    out.push({ path, text: cut });
+    used += cut.text.length;
+    out.push({ path, text: cut.text, ...cut.omitted ? { omittedLines: cut.omitted } : {} });
   }
   return out;
 }
@@ -1136,7 +1147,7 @@ function scrub(text, secrets) {
 }
 
 // src/runner.ts
-var RUNNER_VERSION = "0.5.0";
+var RUNNER_VERSION = "0.5.1";
 var REFRESH_MS = 10 * 6e4;
 var PING_MS = 25e3;
 var MAX_BACKOFF_MS = 6e4;

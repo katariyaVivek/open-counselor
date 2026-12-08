@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { createGunzip } from "node:zlib";
 import {
   buildDigest,
+  excerpt,
   isHighConfidence,
   REDACTOR_VERSION,
   scanFile,
@@ -383,13 +384,14 @@ export async function snapshotFiles(store: RepoStore, req: { repo: string; sha: 
       out.push({ path, withheld: "missing from the runner's copy" });
       continue;
     }
-    const cut = text.split("\n").slice(0, SNAPSHOT_LIMITS.fileLines).join("\n");
-    if (used + cut.length > req.maxChars) {
+    // Cut at the per-file limit; the count of lines left out goes along, so the cut is always visible.
+    const cut = excerpt(text);
+    if (used + cut.text.length > req.maxChars) {
       out.push({ path, withheld: "left out: the files asked for exceed what one round can show" });
       continue;
     }
-    used += cut.length;
-    out.push({ path, text: cut });
+    used += cut.text.length;
+    out.push({ path, text: cut.text, ...(cut.omitted ? { omittedLines: cut.omitted } : {}) });
   }
   return out;
 }

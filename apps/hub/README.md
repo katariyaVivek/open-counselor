@@ -356,8 +356,8 @@ and `inquiry_events` (`migrations/0011_inquiries.sql`):
 4. **Draft:** the chair merges them into a scope and at most 10 questions,
    attributed to the members who proposed them; the hub numbers them.
 
-The owner reads the draft in the panel, can edit the scope, untick questions
-and set a deadline, then **Serve**s it (or **Discard**s it). The subpoena
+The owner reads the draft in the panel, can change the agent, edit the scope,
+untick questions and set a deadline, then **Serve**s it (or **Discard**s it). The subpoena
 records the repository, the commit and the questions. The witness reads them
 with `get_hearing` (no arguments) and answers them in `open_hearing`'s
 `answers` alongside its opening statement. The hearing's committee reads the
@@ -376,7 +376,10 @@ high-confidence kinds (named key formats, private keys) almost certainly mark
 a credential. The panel lists every hidden location, never a value: the
 repository is public, so a real credential listed there is already exposed and
 should be rotated. Only the tree at that commit is read: not git history,
-submodules, LFS content or non-UTF-8 files.
+submodules, LFS content or non-UTF-8 files. Windows package names
+(`App_1.2.3.0_x64__8wekyb3d8bbwe`) look random but are exempt. A file longer
+than 2,000 lines or 40,000 characters is cut at a line end, and the committee
+is told which lines it didn't see.
 
 ## Records
 

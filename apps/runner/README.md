@@ -62,7 +62,9 @@ timeout (about 4.5 minutes).
   written, to `OC_REPO_CACHE` (default `~/.cache/open-counselor/repos`,
   mode 0700, the 10 newest snapshots kept). The hub gets a digest and later
   the files the committee asks for (`repo_files`), always at the pinned
-  commit. No CLI is run on the repository and none is pointed at the cache.
+  commit, each file cut past 2,000 lines or 40,000 characters with the number
+  of lines left out (runner 0.5.0 cut at 600 lines without saying so). No CLI
+  is run on the repository and none is pointed at the cache.
   Jobs run one at a time beside turns.
 
 ## Safety

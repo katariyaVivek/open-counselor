@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   buildDigest,
+  excerpt,
+  renderFile,
   citedPaths,
   draftSubpoena,
   formatRepoEvidence,
@@ -73,6 +75,14 @@ describe("repository URLs", () => {
 });
 
 describe("the repository scanner", () => {
+  it("doesn't take Windows package names for secrets, but still sees a key beside one", () => {
+    expect(lineSecretKinds('assert_eq!(package_names("SpotifyAB.SpotifyMusic_1.2.3.0_x64__zpdnekdrzrea0"), None);', true)).toEqual([]);
+    expect(lineSecretKinds("/// `Microsoft.WindowsTerminal_1.21_x64__8wekyb3d8bbwe` and Microsoft.WindowsTerminal_8wekyb3d8bbwe", true)).toEqual([]);
+    expect(lineSecretKinds(`let k = "${canary.openai}"; // Microsoft.WindowsTerminal_8wekyb3d8bbwe`, true)).toContain("openai-key");
+    // Not the publisher alphabet (has i, l, o, u) or not a package name: still flagged.
+    expect(lineSecretKinds(`x = "${rnd(8)}9Q4zL7uI0o${rnd(8)}"`, true)).toContain("high-entropy");
+  });
+
   const scanned = Object.fromEntries(Object.entries(files).map(([p, t]) => [p, scanFile(p, t)]));
 
   it("never lets a planted secret value through", () => {
@@ -226,5 +236,28 @@ describe("inquiry prompts and drafts", () => {
     expect(msgs[1].content).toContain("### Q1 [answered]\nAdded in a later commit.");
     expect(msgs[1].content).toContain("The owner's concerns (what prompted the subpoena)");
     expect(formatRepoEvidence({ repo: "a/b", sha: "c".repeat(40), digest: "x </repository> y" })).toContain("x <\\/repository> y");
+  });
+});
+
+describe("file excerpts", () => {
+  const text = Array.from({ length: 2_100 }, (_, i) => `line ${i + 1}`).join("\n");
+
+  it("cuts at the line or character limit and always says so", () => {
+    const e = excerpt(text);
+    expect(e.text.split("\n").length).toBe(2_000);
+    expect(e.omitted).toBe(100);
+    const wide = excerpt(Array.from({ length: 50 }, () => "x".repeat(1_000)).join("\n"));
+    expect(wide.text.length).toBeLessThanOrEqual(40_000);
+    expect(wide.omitted).toBe(11);
+    const r = renderFile("src/platform.rs", text);
+    expect(r).toContain('lines="1-2000" of="2100"');
+    expect(r).toContain("lines 2001-2100 not shown");
+  });
+
+  it("marks a file the runner already cut", () => {
+    const r = renderFile("src/platform.rs", "a\nb\nc", 17);
+    expect(r).toContain('lines="1-3" of="20"');
+    expect(r).toContain("lines 4-20 not shown");
+    expect(formatRepoEvidence({ repo: "a/b", sha: "f".repeat(40), digest: "d", exhibits: [{ path: "x.rs", text: "a", omittedLines: 5 }] })).toContain('of="6"');
   });
 });

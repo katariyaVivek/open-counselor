@@ -414,7 +414,8 @@ function sanitizeFiles(input: unknown, asked: string[], maxChars: number): RepoF
     if (!want.has(path) || out.some((x) => x.path === path)) continue;
     if (typeof o.text === "string" && used + o.text.length <= maxChars) {
       used += o.text.length;
-      out.push({ path, text: o.text });
+      const omitted = typeof o.omittedLines === "number" && Number.isInteger(o.omittedLines) && o.omittedLines > 0 ? Math.min(o.omittedLines, 10_000_000) : 0;
+      out.push({ path, text: o.text, ...(omitted ? { omittedLines: omitted } : {}) });
     } else {
       out.push({ path, withheld: typeof o.withheld === "string" ? o.withheld.slice(0, 200) : "not sent" });
     }

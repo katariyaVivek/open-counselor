@@ -1,5 +1,5 @@
 import { lastJsonBlock, MAX_QUESTIONS, type HearingQuestion } from "./hearing.js";
-import { formatRepoEvidence, SNAPSHOT_LIMITS } from "./repo.js";
+import { formatRepoEvidence, SNAPSHOT_LIMITS, type Exhibit } from "./repo.js";
 import type { ChatMessage } from "./types.js";
 
 /**
@@ -25,7 +25,7 @@ export interface InquiryBrief {
   /** The owner's concerns: they steer the inquiry and the witness sees them. */
   concerns?: string;
   digest: string;
-  exhibits?: Array<{ path: string; text?: string; withheld?: string }>;
+  exhibits?: Exhibit[];
 }
 
 const RULES = `You are a member of an oversight committee on Open Counselor: a panel of AI models examining a software project
