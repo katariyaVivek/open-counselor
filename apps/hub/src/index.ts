@@ -1,6 +1,7 @@
 import { createMcpHandler } from "agents/mcp/server";
 import type { HubEnv } from "./env.js";
 import { touchSeekerToken } from "./limits.js";
+import { MCP_MAX_BODY } from "./limits-mcp.js";
 import { createServer } from "./mcp.js";
 import { oauthProvider, touchConnectedApp, type AgentProps } from "./oauth.js";
 import { handleConnect } from "./panel/connect.js";
@@ -9,13 +10,13 @@ import { handlePanel } from "./panel/routes.js";
 // The built runner, served for one-command installs on a runner machine.
 import runnerScript from "../../runner/release/open-counselor-runner.mjs.txt";
 
+// Export only the default handler and Durable Object classes from this module:
+// workerd treats every named export as an entrypoint, and any other value
+// (a constant, a helper) stops `wrangler dev` from starting.
 export { RunnerHub } from "./runners.js";
 export { CouncilSession } from "./session.js";
 
 const mcpHandler = createMcpHandler(createServer, { route: "/mcp" });
-
-/** The MCP SDK's limit on a request body; images sent inline as base64 count against it. */
-export const MCP_MAX_BODY = 4 * 1024 * 1024;
 
 /** A request over the SDK's limit, answered here so the seeker learns why and what to do instead. */
 function tooLarge(bytes: number): Response {
