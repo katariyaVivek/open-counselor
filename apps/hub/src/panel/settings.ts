@@ -8,13 +8,16 @@ import {
   listApiKeys,
   listConfigEvents,
   listRunnerTokens,
+  getSeating,
   moveCounselor,
+  moveCounselorTo,
   normalizeBaseUrl,
   removeApiKey,
   removeCounselorConfig,
   revokeRunnerToken,
   setCounselorDefault,
   setCounselorEffort,
+  setSeating,
   type ApiKeyInfo,
   type ApiProvider,
 } from "../config-store.js";
@@ -49,6 +52,7 @@ export async function handleSettings(request: Request, env: HubEnv, url: URL, pa
   if (agents) return agents;
   if (path === "/panel/council") return post ? null : councilPage(env, url);
   if (path === "/panel/council/update" && post) return updateCounselor(env, await request.formData());
+  if (path === "/panel/council/seating" && post) return updateSeating(env, await request.formData());
   if (path === "/panel/council/add") return post ? addCounselor(env, await request.formData()) : addPage(env, url);
   if (path === "/panel/connections") return post ? null : connectionsPage(env, url);
   if (path === "/panel/connections/keys" && post) return addKey(env, await request.formData());
@@ -146,10 +150,10 @@ function effortSuggestions(models: CliModel[]): string[] {
 
 async function councilPage(env: HubEnv, url: URL): Promise<Response> {
   const runners = await onlineRunners(env);
-  const statuses = await counselorStatuses(env, runners);
+  const [statuses, seating] = await Promise.all([counselorStatuses(env, runners), getSeating(env.DB)]);
   const inDefault = statuses.filter((s) => s.config.inDefault);
   const readyDefault = inDefault.filter((s) => s.available);
-  const moderator = readyDefault[0];
+  const moderator = seating === "ordered" ? readyDefault[0] : undefined;
 
   const effortsFor = (s: (typeof statuses)[number]): string[] => {
     if (s.config.source === "runner" && s.config.model) {
@@ -183,6 +187,12 @@ async function councilPage(env: HubEnv, url: URL): Promise<Response> {
         <button class="small ghost" name="action" value="${c.inDefault ? "undefault" : "default"}">${c.inDefault ? "Remove from default" : "Add to default"}</button>
         <button class="small ghost" name="action" value="up" ${i === 0 ? "disabled" : ""} aria-label="Move up">↑</button>
         <button class="small ghost" name="action" value="down" ${i === statuses.length - 1 ? "disabled" : ""} aria-label="Move down">↓</button>
+        ${statuses.length > 2
+          ? html`<select name="seat" aria-label="Seat">
+              ${statuses.map((_, n) => html`<option value="${n + 1}" ${n === i ? "selected" : ""}>Seat ${n + 1}${n === 0 && seating === "ordered" ? " (top)" : ""}</option>`)}
+            </select>
+            <button class="small ghost" name="action" value="seat">Move</button>`
+          : ""}
         <button class="small danger" name="action" value="remove">Remove</button>
       </form>
     </div>`;
@@ -193,13 +203,28 @@ async function councilPage(env: HubEnv, url: URL): Promise<Response> {
     html`
       <h1>Council</h1>
       ${flash(url)}
-      <p class="muted">Agents get your <b>default council</b> unless they name counselors. Order matters: the top default counselor that answers writes the synthesis. Up to ${MAX_COUNCIL} sit at once.</p>
+      <p class="muted">Agents get your <b>default council</b> unless they name counselors. Up to ${MAX_COUNCIL} sit at once.
+        ${seating === "ordered"
+          ? "Order matters: the top default counselor that answers writes the synthesis."
+          : "Seating is shuffled: each council seats the ready default counselors in a new random order, so who writes the synthesis changes every time."}</p>
+      ${statuses.length > 1
+        ? html`<form class="card" method="post" action="/panel/council/seating">
+            <b>Seating</b>
+            <div class="controls">
+              <label><input type="radio" name="seating" value="ordered" ${seating === "ordered" ? "checked" : ""}> In this order</label>
+              <label><input type="radio" name="seating" value="shuffled" ${seating === "shuffled" ? "checked" : ""}> Shuffled for each council</label>
+              <button class="small ghost">Save</button>
+            </div>
+          </form>`
+        : ""}
       ${statuses.length
         ? html`<div class="stats">
             <div class="stat"><b>${readyDefault.length}/${inDefault.length}</b><span>default counselors ready</span></div>
             <div class="stat"><b>${statuses.length}</b><span>counselors set up</span></div>
           </div>
-          ${inDefault.length > MAX_COUNCIL ? html`<p class="notice">${inDefault.length} counselors are in the default council; only the first ${MAX_COUNCIL} ready ones sit.</p>` : ""}
+          ${inDefault.length > MAX_COUNCIL
+            ? html`<p class="notice">${inDefault.length} counselors are in the default council; ${seating === "ordered" ? `only the first ${MAX_COUNCIL} ready ones sit` : `a random ${MAX_COUNCIL} of the ready ones sit each time`}.</p>`
+            : ""}
           ${statuses.map(card)}`
         : html`<div class="card"><p><b>No counselors yet.</b></p><p class="muted">Connect a subscription or an API key, then pick the models you want and how hard each should think.</p></div>`}
       <div class="controls">
@@ -235,11 +260,25 @@ async function updateCounselor(env: HubEnv, form: FormData): Promise<Response> {
     await moveCounselor(env.DB, id, action === "up" ? -1 : 1);
     return back("/panel/council");
   }
+  if (action === "seat") {
+    const seat = Number(str(form, "seat", 3));
+    if (!(await moveCounselorTo(env.DB, id, seat))) return back("/panel/council");
+    return back("/panel/council", { ok: `${config.modelName}${config.effort ? ` · ${config.effort}` : ""} is now in seat ${seat}.` });
+  }
   if (action === "remove") {
     await removeCounselorConfig(env.DB, id);
     return back("/panel/council", { ok: `Removed ${config.modelName}${config.effort ? ` · ${config.effort}` : ""}.` });
   }
   return back("/panel/council");
+}
+
+async function updateSeating(env: HubEnv, form: FormData): Promise<Response> {
+  const seating = str(form, "seating", 10);
+  if (seating !== "ordered" && seating !== "shuffled") return back("/panel/council", { err: "Pick how the council is seated." });
+  await setSeating(env.DB, seating);
+  return back("/panel/council", {
+    ok: seating === "shuffled" ? "Seating is shuffled: every council gets a new random order." : "Councils sit in this order again: the top one that answers writes the synthesis.",
+  });
 }
 
 async function addPage(env: HubEnv, url: URL): Promise<Response> {

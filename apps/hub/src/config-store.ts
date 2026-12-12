@@ -205,13 +205,54 @@ export async function setCounselorDefault(db: D1Database, id: string, inDefault:
 export async function moveCounselor(db: D1Database, id: string, direction: -1 | 1): Promise<void> {
   const all = await listCounselorConfigs(db);
   const i = all.findIndex((c) => c.id === id);
-  const j = i + direction;
-  if (i < 0 || j < 0 || j >= all.length) return;
+  if (i >= 0) await moveCounselorTo(db, id, i + 1 + direction, all);
+}
+
+/** Puts a counselor at a 1-based seat, shifting the others; out-of-range seats are ignored. */
+export async function moveCounselorTo(db: D1Database, id: string, seat: number, all?: CounselorConfig[]): Promise<boolean> {
+  const list = all ?? (await listCounselorConfigs(db));
+  const i = list.findIndex((c) => c.id === id);
+  const j = seat - 1;
+  if (i < 0 || !Number.isInteger(seat) || j < 0 || j >= list.length || i === j) return false;
   // Renumber so positions are distinct even if older rows share one.
-  const order = all.map((c) => c.id);
-  [order[i], order[j]] = [order[j], order[i]];
+  const order = list.map((c) => c.id);
+  order.splice(j, 0, ...order.splice(i, 1));
   await db.batch(order.map((cid, n) => db.prepare("UPDATE counselor_configs SET position = ? WHERE id = ?").bind(n + 1, cid)));
-  await recordConfigEvent(db, "counselor_moved", id, { to: j + 1 });
+  await recordConfigEvent(db, "counselor_moved", id, { to: seat });
+  return true;
+}
+
+/**
+ * How the default council is seated: "ordered" keeps the panel's order (the
+ * first ready counselor that answers writes the synthesis; past the size limit
+ * the top ones sit); "shuffled" draws a fresh random order for every council,
+ * so the synthesis writer, and who sits, rotate.
+ */
+export type Seating = "ordered" | "shuffled";
+const SEATING_KEY = "seating";
+
+export async function getSeating(db: D1Database): Promise<Seating> {
+  return (await db.prepare("SELECT value FROM settings WHERE key = ?").bind(SEATING_KEY).first<string>("value")) === "shuffled" ? "shuffled" : "ordered";
+}
+
+export async function setSeating(db: D1Database, seating: Seating): Promise<void> {
+  await db
+    .prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+    .bind(SEATING_KEY, seating, now())
+    .run();
+  await recordConfigEvent(db, "seating_changed", SEATING_KEY, { seating });
+}
+
+/** A uniformly random order (Fisher-Yates with crypto randomness). */
+export function shuffled<T>(items: readonly T[]): T[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const r = new Uint32Array(1);
+    crypto.getRandomValues(r);
+    const j = r[0] % (i + 1);
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
 }
 
 export async function removeCounselorConfig(db: D1Database, id: string): Promise<void> {

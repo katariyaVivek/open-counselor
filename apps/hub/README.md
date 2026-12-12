@@ -36,8 +36,10 @@ the subpoena served.
 
 A session: each counselor answers the case **independently and in parallel**,
 then the first counselor in council order that answered writes a **synthesis** (consensus,
-disagreements, unique insights, bottom line). If a counselor fails, the failure
-is recorded and the council continues without it.
+disagreements, unique insights, bottom line). The default council sits in the
+order you set in the panel, or, with **Seating: shuffled**, in a new random
+order for each council, so the synthesis writer rotates. If a counselor fails,
+the failure is recorded and the council continues without it.
 
 Likely secrets (API keys, tokens, private keys) are redacted from cases and
 replies before they are sent to counselors or stored.
@@ -401,9 +403,12 @@ JavaScript.
 
 - **Council:** every counselor you've set up, in order. For each one: its
   reasoning effort (from the efforts that model supports), whether it sits on
-  the **default council**, its position (↑/↓; the top default counselor that
-  answers writes the synthesis), and whether it's ready right now or why not
-  (server offline, not signed in). **Add counselors** lists models from each
+  the **default council**, its seat (↑/↓, or **Move** straight to any seat; the
+  top default counselor that answers writes the synthesis), and whether it's
+  ready right now or why not
+  (server offline, not signed in). **Seating** keeps that order, or shuffles
+  the default council for each council (past 5 defaults, a random 5 sit), so
+  no one model always has the last word. **Add counselors** lists models from each
   connection as the provider reports them today: your subscription's models via
   a server (Codex's live catalog, `agy models`), a provider's models via an API
   key, Workers AI's from Cloudflare's catalog. Nothing is hard-coded, so a new

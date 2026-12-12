@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { forgetLatestCodexVersion, isOlderVersion } from "../src/cli-updates.js";
 import { decryptSecret } from "../src/crypto.js";
 import { counselorIdBase } from "../src/config-store.js";
+import { chooseCouncil } from "../src/counselors/registry.js";
 import { TEST_RUNNER_TOKEN } from "./constants.js";
 import { BASE, connectRunner, FAKE_CLIS, flashOf, hub, kase, mcp, panel, sleep, type Structured } from "./helpers.js";
 
@@ -155,6 +156,54 @@ describe("API keys", () => {
     expect(counselorIdBase("openrouter", "openai/gpt-oss-120b:free", "high")).toBe("gpt-oss-120b-free-high");
     expect(counselorIdBase("codex", null, null)).toBe("codex-default");
     expect(counselorIdBase("gemini", "models/gemini-3-pro", null)).toBe("gemini-3-pro");
+  });
+});
+
+describe("seating", () => {
+  it("moves a counselor to any seat, and shuffles the default council per council when asked", async () => {
+    const p = await panel();
+    const r = await connectRunner(TEST_RUNNER_TOKEN);
+    await r.welcome;
+    for (const [model, effort] of [["fake-big", "low"], ["fake-big", "high"], ["fake-small", "low"]]) {
+      await p.post("/panel/council/add", { source: "cli:codex", model, effort, in_default: "1" });
+    }
+    const order = async () => (await db.prepare("SELECT id FROM counselor_configs ORDER BY position").all<{ id: string }>()).results.map((x) => x.id);
+    const before = await order();
+    const last = before.at(-1)!;
+
+    // Straight to the top, the others shifting down; a seat that doesn't exist changes nothing.
+    expect(flashOf(await p.post("/panel/council/update", { id: last, action: "seat", seat: "1" }))).toContain("is now in seat 1");
+    expect(await order()).toEqual([last, ...before.slice(0, -1)]);
+    await p.post("/panel/council/update", { id: last, action: "seat", seat: "99" });
+    expect((await order())[0]).toBe(last);
+    let page = await (await p.get("/panel/council")).text();
+    expect(page).toContain('<option value="1" selected>Seat 1 (top)</option>');
+    expect(page).toContain("· writes the synthesis");
+
+    const firsts = async () => {
+      const seen = new Set<string>();
+      for (let n = 0; n < 40; n++) {
+        const choice = await chooseCouncil(env as never);
+        if (!choice.ok) throw new Error(choice.error);
+        seen.add(choice.council.map((c) => c.id).join(","));
+      }
+      return seen;
+    };
+    expect((await firsts()).size).toBe(1); // in order: the same council every time
+
+    expect(flashOf(await p.post("/panel/council/seating", { seating: "sideways" }))).toContain("Pick how");
+    expect(flashOf(await p.post("/panel/council/seating", { seating: "shuffled" }))).toContain("Seating is shuffled");
+    const shuffledOrders = await firsts();
+    expect(shuffledOrders.size).toBeGreaterThan(1); // 3 counselors, 40 draws: all alike has odds of about 1 in 10^30
+    expect(new Set([...shuffledOrders].map((o) => o.split(",").sort().join(","))).size).toBe(1); // same counselors, new order
+    page = await (await p.get("/panel/council")).text();
+    expect(page).toContain("Seating is shuffled");
+    expect(page).not.toContain("· writes the synthesis");
+
+    await p.post("/panel/council/seating", { seating: "ordered" });
+    expect((await firsts()).size).toBe(1);
+    for (const id of await order()) await p.post("/panel/council/update", { id, action: "remove" });
+    r.ws.close(1000, "done");
   });
 });
 

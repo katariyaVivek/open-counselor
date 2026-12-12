@@ -1,5 +1,5 @@
 import type { Counselor, RunnerCli } from "@open-counselor/core";
-import { getApiCredential, listCounselorConfigs, type ApiProvider, type CounselorConfig } from "../config-store.js";
+import { getApiCredential, getSeating, listCounselorConfigs, shuffled, type ApiProvider, type CounselorConfig } from "../config-store.js";
 import { keysSecretReady } from "../crypto.js";
 import type { HubEnv } from "../env.js";
 import type { OnlineRunner } from "../runners.js";
@@ -133,7 +133,9 @@ export async function chooseCouncil(env: HubEnv, requested?: string[]): Promise<
   const statuses = await counselorStatuses(env);
   const defaults = statuses.filter((s) => s.config.inDefault);
   if (defaults.length) {
-    const council = all.filter((c) => c.inDefault).slice(0, MAX_COUNCIL);
+    const ready = all.filter((c) => c.inDefault);
+    const seated = (await getSeating(env.DB).catch(() => "ordered" as const)) === "shuffled" ? shuffled(ready) : ready;
+    const council = seated.slice(0, MAX_COUNCIL);
     if (council.length) return { ok: true, council };
     const why = defaults.map((s) => `${s.config.id}: ${s.reason}`).join("; ");
     return { ok: false, error: `None of the default counselors can answer right now (${why}).` };
