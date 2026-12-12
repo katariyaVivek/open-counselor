@@ -1,8 +1,10 @@
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { forgetLatestCodexVersion, isOlderVersion } from "../src/cli-updates.js";
 import { decryptSecret } from "../src/crypto.js";
 import { counselorIdBase } from "../src/config-store.js";
-import { BASE, connectRunner, flashOf, hub, kase, mcp, panel, type Structured } from "./helpers.js";
+import { TEST_RUNNER_TOKEN } from "./constants.js";
+import { BASE, connectRunner, FAKE_CLIS, flashOf, hub, kase, mcp, panel, sleep, type Structured } from "./helpers.js";
 
 const GEMINI_KEY = "AIzaFAKE-gemini-key-0123456789abcdefWXYZ";
 const db = (env as unknown as { DB: D1Database }).DB;
@@ -176,6 +178,45 @@ describe("servers", () => {
     const id = (await db.prepare("SELECT id FROM runner_tokens WHERE name = 'vm-2'").first<{ id: string }>())!.id;
     await p.post("/panel/connections/servers/revoke", { id });
     expect((await (await connectRunner(token!)).closed).code).toBe(4001);
+  });
+
+  it("says when a server's Codex is too old to be offered the newest models", async () => {
+    expect(isOlderVersion("codex-cli 0.176.1", "0.177.3")).toBe(true);
+    expect(isOlderVersion("codex-cli 0.177.3", "0.177.3")).toBe(false);
+    expect(isOlderVersion("codex-cli 0.178.0-alpha.3", "0.177.3")).toBe(false);
+    expect(isOlderVersion("codex-cli 1.0-fake", "0.177.3")).toBe(false);
+
+    forgetLatestCodexVersion();
+    const npm: string[] = [];
+    const real = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const req = new Request(input as RequestInfo, init);
+      if (!req.url.startsWith("https://registry.npmjs.org/")) return real(input as RequestInfo, init);
+      npm.push(req.url);
+      return Response.json({ name: "@openai/codex", version: "0.177.3" });
+    });
+    const p = await panel();
+    const update = `curl -fsSL ${BASE}/install.sh | sudo bash`;
+
+    const old = await connectRunner(TEST_RUNNER_TOKEN, { clis: [{ ...FAKE_CLIS[0], version: "codex-cli 0.176.1" }] });
+    await old.welcome;
+    const connections = await (await p.get("/panel/connections")).text();
+    expect(connections).toContain("update available");
+    expect(connections).toContain("Codex on test-runner is 0.176.1; 0.177.3 is out.");
+    const picker = await (await p.get("/panel/council/add?source=cli%3Acodex")).text();
+    expect(picker).toContain("Codex on test-runner is 0.176.1; 0.177.3 is out.");
+    expect(picker).toContain(update);
+    expect(npm).toEqual(["https://registry.npmjs.org/@openai/codex/latest"]); // asked once, then cached
+    old.ws.close(1000, "updated");
+    await sleep(50);
+
+    const current = await connectRunner(TEST_RUNNER_TOKEN, { clis: [{ ...FAKE_CLIS[0], version: "codex-cli 0.177.3" }] });
+    await current.welcome;
+    expect(await (await p.get("/panel/connections")).text()).not.toContain("update available");
+    const fresh = await (await p.get("/panel/council/add?source=cli%3Acodex")).text();
+    expect(fresh).not.toContain("is out.");
+    expect(fresh).toContain("the list refreshes every 10 minutes");
+    current.ws.close(1000, "done");
   });
 
   it("serves the install script with this hub's address and no secrets", async () => {

@@ -18,6 +18,7 @@ import {
   type ApiKeyInfo,
   type ApiProvider,
 } from "../config-store.js";
+import { codexUpdates, type CodexUpdate } from "../cli-updates.js";
 import { CLI_NAMES, counselorStatuses, MAX_COUNCIL } from "../counselors/registry.js";
 
 /** Where the installer puts agy for the runner's user. */
@@ -124,6 +125,15 @@ async function modelsFor(env: HubEnv, source: Source, runners: OnlineRunner[]): 
   const cred = source.keyId && keysSecretReady(env.KEYS_SECRET) ? await getApiCredential(env.DB, env.KEYS_SECRET, source.keyId) : null;
   if (source.keyId && !cred) throw new Error("This key can't be read. Is the hub's KEYS_SECRET set?");
   return listProviderModels(source.provider!, cred?.key || null, fetch, cred?.baseUrl);
+}
+
+/** Tells the owner a server's Codex is too old to be offered the newest models. */
+function codexUpdateNotice(origin: string, runner: string, u: CodexUpdate): Raw {
+  return html`<div class="notice small">
+    <b>Codex on ${runner} is ${u.installed}; ${u.latest} is out.</b> OpenAI offers each Codex version only the models it supports,
+    so models released since won't show up until you update the server (this keeps its token and logins):
+    <pre class="copy">curl -fsSL ${origin}/install.sh | sudo bash</pre>
+  </div>`;
 }
 
 /** A model typed in by hand for a custom provider. */
@@ -258,6 +268,7 @@ async function addPage(env: HubEnv, url: URL): Promise<Response> {
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     }
+    const updates = selected.cli === "codex" ? await codexUpdates(runners.filter((r) => r.clis.some((c) => c.cli === "codex" && c.loggedIn !== false))) : new Map<string, CodexUpdate>();
     const filtered = q ? models.filter((m) => `${m.slug} ${m.name}`.toLowerCase().includes(q)) : models;
     const shown = filtered.slice(0, MAX_MODELS_SHOWN);
     const modelCard = (m: CliModel | null) => {
@@ -298,6 +309,7 @@ async function addPage(env: HubEnv, url: URL): Promise<Response> {
     body = html`
       <p class="muted"><b>${selected.title}</b> · ${selected.subtitle}. Add the same model more than once with different efforts if you like; each becomes its own counselor.</p>
       ${error ? html`<p class="notice">Couldn't list models: ${error}</p>` : ""}
+      ${[...updates].map(([runner, u]) => codexUpdateNotice(url.origin, runner, u))}
       ${manualForm}
       ${models.length > 12
         ? html`<form class="search" method="get" action="/panel/council/add">
@@ -310,6 +322,9 @@ async function addPage(env: HubEnv, url: URL): Promise<Response> {
       ${shown.map(modelCard)}
       ${filtered.length > shown.length ? html`<p class="small muted">Showing ${shown.length} of ${filtered.length}. Filter to find others.</p>` : ""}
       ${!error && !models.length && selected.kind === "runner" ? html`<p class="small muted">The server hasn't reported a model list yet. Use the default model, or check back in a minute.</p>` : ""}
+      ${selected.cli === "codex" && !updates.size
+        ? html`<p class="small muted">These are the models your server's Codex offers; the list refreshes every 10 minutes. A model OpenAI just released may need the latest Codex: update the server from Connections.</p>`
+        : ""}
       <p><a href="/panel/council/add">← Other sources</a></p>`;
   }
   return page("Add counselors", html`<h1>Add counselors</h1>${flash(url)}${body}`, { nav: "council" });
@@ -363,13 +378,15 @@ async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Resp
     listConfigEvents(env.DB, 15),
     agentsSections(env, url.origin),
   ]);
+  const updates = await codexUpdates(runners);
   const secretOk = keysSecretReady(env.KEYS_SECRET);
 
   const cliRow = (r: OnlineRunner, c: OnlineRunner["clis"][number]) => html`<div class="controls" style="justify-content:space-between">
       <span><b>${CLI_NAMES[c.cli]}</b> <span class="small muted">${c.version}</span><br>
         ${c.loggedIn === false
           ? html`<span class="pill warn">not signed in</span>`
-          : html`<span class="pill ok">${c.loggedIn ? "signed in" : "ready"}</span> <span class="small muted">${c.models.length} models</span>`}</span>
+          : html`<span class="pill ok">${c.loggedIn ? "signed in" : "ready"}</span> <span class="small muted">${c.models.length} models</span>`}
+        ${c.cli === "codex" && updates.has(r.runner) ? html` <span class="pill warn">update available</span>` : ""}</span>
       ${c.cli === "codex"
         ? html`<form method="post" action="/panel/connections/login">
             <input type="hidden" name="runner" value="${r.runner}"><input type="hidden" name="cli" value="${c.cli}">
@@ -378,7 +395,8 @@ async function connectionsPage(env: HubEnv, url: URL, extra?: Raw): Promise<Resp
         : c.cli === "antigravity" && c.loggedIn === false
           ? html`<span class="small muted">Sign in on the server: <code>sudo -iu counselor ${ANTIGRAVITY_BIN}</code>, then <code>sudo systemctl restart open-counselor-runner</code></span>`
           : ""}
-    </div>`;
+    </div>
+    ${c.cli === "codex" && updates.has(r.runner) ? codexUpdateNotice(url.origin, r.runner, updates.get(r.runner)!) : ""}`;
 
   return page(
     "Connections",

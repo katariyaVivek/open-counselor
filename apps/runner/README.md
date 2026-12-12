@@ -12,9 +12,15 @@ Oracle Cloud server: [`docs/runner-oracle.md`](../../docs/runner-oracle.md).
 ## What it does
 
 - **Reports** each installed CLI to the hub: its version, whether it is signed
-  in, and its models with the reasoning efforts each supports (for Codex, from
-  the catalog Codex caches in `~/.codex/models_cache.json`). It re-checks every
-  10 minutes and right after a sign-in.
+  in, and its models with the reasoning efforts each supports. For Codex that is
+  the live catalog from `codex debug models`, which Codex refetches from OpenAI
+  when it is over 5 minutes old, so a new model appears without spending a turn
+  (Codex before 0.130 has no such command; the runner then reads
+  `~/.codex/models_cache.json`). It re-checks every 10 minutes and right after a
+  sign-in. OpenAI offers each Codex version only the models it supports, so a
+  newly released model may need the server's Codex updated first: the panel
+  says when it's behind, and the update command (`curl -fsSL <hub>/install.sh |
+  sudo bash`) installs the latest.
 - **Signs in from the panel.** When you tap *Sign in with ChatGPT*, the hub asks
   the runner to start `codex login --device-auth`; the runner sends back the
   sign-in link and one-time code, which the panel shows you. The hub only shows

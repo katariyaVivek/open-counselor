@@ -3,6 +3,7 @@
 //   codex --version
 //   codex login status            exit 0 if $HOME/.codex/auth.json exists
 //   codex login --device-auth     prints a link and code, then "logs in"
+//   codex debug models            the live catalog (not with FAKE_OLD_CODEX, like Codex before 0.130)
 //   codex exec ... --output-last-message <file> -   (writes models_cache.json too)
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,6 +16,19 @@ if (args[0] === "login" && args[1] === "status") {
   if (existsSync(join(home, "auth.json"))) { console.log("Logged in using ChatGPT"); process.exit(0); }
   console.error("Not logged in"); process.exit(1);
 }
+
+if (args[0] === "debug" && args[1] === "models" && !process.env.FAKE_OLD_CODEX) {
+  // Like Codex: one line of JSON, the newest catalog OpenAI offers this version.
+  process.stdout.write(JSON.stringify({
+    models: [
+      { slug: "fake-new", display_name: "Fake New", visibility: "list", priority: 1, default_reasoning_level: "low", supported_reasoning_levels: [{ effort: "low" }, { effort: "ultra" }], base_instructions: "x".repeat(3_000_000) },
+      { slug: "fake-big", display_name: "Fake Big", description: "Most capable", visibility: "list", priority: 2, default_reasoning_level: "medium", supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }, { effort: "max" }] },
+      { slug: "fake-hidden", display_name: "Hidden", visibility: "hide", priority: 3 },
+    ],
+  }) + "\n", () => process.exit(0)); // exit only once the pipe has it all
+  await new Promise(() => {});
+}
+if (args[0] === "debug") { console.error("error: unrecognized subcommand 'debug'"); process.exit(2); }
 
 if (args[0] === "login" && args[1] === "--device-auth") {
   if (process.env.FAKE_LOGIN_FAIL) { console.error("Error: device code expired"); process.exit(1); }

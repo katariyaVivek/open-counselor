@@ -217,10 +217,37 @@ describe("codex driver", () => {
       const updates: unknown[] = [];
       await driver.login!((u) => updates.push(u));
       expect(updates).toEqual([{ state: "pending", url: "https://auth.openai.com/codex/device", code: "ABCD-12345" }, { state: "done" }]);
-      const info = await driver.inspect(); // logged in; warms up the catalog
+      const info = await driver.inspect(); // logged in; asks Codex for its live catalog
       expect(info?.loggedIn).toBe(true);
-      expect(info?.models.map((m) => m.slug)).toEqual(["fake-big", "fake-small"]);
-      expect(info?.models[0]).toMatchObject({ efforts: ["low", "medium", "high", "max"], defaultEffort: "medium" });
+      expect(info?.models.map((m) => m.slug)).toEqual(["fake-new", "fake-big"]);
+      expect(info?.models[0]).toMatchObject({ name: "Fake New", efforts: ["low", "ultra"], defaultEffort: "low" });
+    });
+  });
+
+  it("prefers Codex's live catalog to a stale cache, so a new model shows up", async () => {
+    await withHome(async (home) => {
+      const codexHome = join(home, ".codex");
+      await mkdir(codexHome, { recursive: true });
+      await writeFile(join(codexHome, "auth.json"), "{}");
+      await writeFile(join(codexHome, "models_cache.json"), JSON.stringify({ client_version: "0.1.0", models: [{ slug: "fake-old", visibility: "list" }] }));
+      const info = await codexDriver(FAKE_CODEX, codexHome).inspect();
+      expect(info?.models.map((m) => m.slug)).toEqual(["fake-new", "fake-big"]);
+    });
+  });
+
+  it("falls back to the cached catalog on a Codex without `debug models`, warming it up once", async () => {
+    await withHome(async (home) => {
+      process.env.FAKE_OLD_CODEX = "1";
+      try {
+        const codexHome = join(home, ".codex");
+        await mkdir(codexHome, { recursive: true });
+        await writeFile(join(codexHome, "auth.json"), "{}");
+        const info = await codexDriver(FAKE_CODEX, codexHome).inspect(); // no cache yet: one warm-up turn writes it
+        expect(info?.models.map((m) => m.slug)).toEqual(["fake-big", "fake-small"]);
+        expect(info?.models[0]).toMatchObject({ efforts: ["low", "medium", "high", "max"], defaultEffort: "medium" });
+      } finally {
+        delete process.env.FAKE_OLD_CODEX;
+      }
     });
   });
 

@@ -103,13 +103,18 @@ export interface ExecResult {
 }
 
 /** Runs a command with stdin, a timeout, an output cap, and a scrubbed environment. */
-export function exec(bin: string, args: string[], opts: { input: string; cwd: string; timeoutMs: number; env: NodeJS.ProcessEnv }): Promise<ExecResult> {
+export function exec(
+  bin: string,
+  args: string[],
+  opts: { input: string; cwd: string; timeoutMs: number; env: NodeJS.ProcessEnv; maxOutputBytes?: number },
+): Promise<ExecResult> {
+  const max = opts.maxOutputBytes ?? MAX_OUTPUT_BYTES;
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    const cap = (buf: string, chunk: Buffer) => (buf.length < MAX_OUTPUT_BYTES ? buf + chunk.toString("utf8") : buf);
+    const cap = (buf: string, chunk: Buffer) => (buf.length < max ? buf + chunk.toString("utf8") : buf);
     child.stdout.on("data", (c: Buffer) => (stdout = cap(stdout, c)));
     child.stderr.on("data", (c: Buffer) => (stderr = cap(stderr, c)));
     const timer = setTimeout(() => {

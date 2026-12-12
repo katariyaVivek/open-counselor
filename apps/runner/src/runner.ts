@@ -17,7 +17,7 @@ import type { CliDriver } from "./clis.js";
 import { defaultCacheDir, snapshotFiles, snapshotWithDigest, type RepoStore } from "./repo.js";
 import { loadSecrets, scrub } from "./secrets.js";
 
-export const RUNNER_VERSION = "0.5.1";
+export const RUNNER_VERSION = "0.5.2";
 /** Re-check logins and model lists this often, and report changes. */
 const REFRESH_MS = 10 * 60_000;
 const PING_MS = 25_000;

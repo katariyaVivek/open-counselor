@@ -28,17 +28,11 @@ const LOGIN_TIMEOUT_MS = 15 * 60_000;
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
 
-/** Reads the model catalog Codex caches after it has talked to OpenAI once. */
-export async function readCodexModels(codexHome: string): Promise<CliModel[] | null> {
-  let raw: string;
-  try {
-    raw = await readFile(join(codexHome, "models_cache.json"), "utf8");
-  } catch {
-    return null;
-  }
+/** Codex's model catalog ({ "models": [...] }) as CliModels: listed models only, by priority. */
+export function parseCodexCatalog(raw: string): CliModel[] | null {
   try {
     const data = JSON.parse(raw) as { models?: unknown };
-    const list = Array.isArray(data.models) ? data.models : [];
+    if (!Array.isArray(data?.models)) return null;
     type Entry = {
       slug?: unknown;
       display_name?: unknown;
@@ -48,7 +42,7 @@ export async function readCodexModels(codexHome: string): Promise<CliModel[] | n
       default_reasoning_level?: unknown;
       supported_reasoning_levels?: Array<{ effort?: unknown }>;
     };
-    return (list as Entry[])
+    return (data.models as Entry[])
       .filter((m) => typeof m?.slug === "string" && (m.visibility === undefined || m.visibility === "list"))
       .sort((a, b) => (Number(a.priority) || 999) - (Number(b.priority) || 999))
       .map((m) => {
@@ -64,6 +58,36 @@ export async function readCodexModels(codexHome: string): Promise<CliModel[] | n
           defaultEffort: def && efforts.includes(def) ? def : undefined,
         };
       });
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the model catalog Codex caches after it has talked to OpenAI once. */
+export async function readCodexModels(codexHome: string): Promise<CliModel[] | null> {
+  let raw: string;
+  try {
+    raw = await readFile(join(codexHome, "models_cache.json"), "utf8");
+  } catch {
+    return null;
+  }
+  return parseCodexCatalog(raw);
+}
+
+/**
+ * Asks Codex for its live catalog (`codex debug models`, Codex 0.130+). Codex
+ * refetches it from OpenAI when its cache is older than 5 minutes or was written
+ * by another Codex version, so models appear as soon as Codex offers them,
+ * without spending a turn. Null if this Codex can't say.
+ */
+export async function listCodexModels(bin: string): Promise<CliModel[] | null> {
+  try {
+    const res = await exec(bin, ["debug", "models"], { input: "", cwd: tmpdir(), timeoutMs: 60_000, env: childEnv(), maxOutputBytes: 32 * 1024 * 1024 });
+    if (res.code !== 0) return null;
+    // One line of JSON; anything else on stdout (a stray log line) is skipped.
+    const line = res.stdout.split("\n").find((l) => l.trimStart().startsWith("{"));
+    const models = line ? parseCodexCatalog(line) : null;
+    return models?.length ? models : null;
   } catch {
     return null;
   }
@@ -95,9 +119,10 @@ export function codexDriver(bin = "codex", codexHome = process.env.CODEX_HOME ||
       const version = await detectVersion(bin);
       if (!version) return null;
       const ok = await loggedIn();
-      let models = await readCodexModels(codexHome);
+      let models = (ok ? await listCodexModels(bin) : null) ?? (await readCodexModels(codexHome));
       if (ok && !models && !warmedUp) {
-        // A fresh login has no model catalog until Codex talks to OpenAI once.
+        // Codex before 0.130 has no `debug models`, and a fresh login has no
+        // cached catalog until Codex talks to OpenAI once.
         warmedUp = true;
         const dir = await mkdtemp(join(tmpdir(), "oc-warmup-"));
         try {
