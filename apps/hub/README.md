@@ -398,14 +398,17 @@ npx wrangler d1 execute DB --remote --command "SELECT * FROM cases ORDER BY crea
 
 ## Control panel
 
-Owner-only, at `/panel`, built for a phone. Plain server-rendered forms, no
-JavaScript.
+Owner-only, at `/panel`, built for a phone. Plain server-rendered forms; the
+one script is the Council page's drag-to-reorder, served by the hub itself
+(the page's CSP allows only `script-src 'self'`), and the page works without it.
 
 - **Council:** every counselor you've set up, in order. For each one: its
   reasoning effort (from the efforts that model supports), whether it sits on
-  the **default council**, its seat (↑/↓, or **Move** straight to any seat; the
-  top default counselor that answers writes the synthesis), and whether it's
-  ready right now or why not
+  the **default council**, its seat (press and hold a card, or just drag it
+  with a mouse, and drop it in a new seat; the order saves when you let go,
+  and the ⠿ handle also moves it with the arrow keys. Without JavaScript, ↑/↓
+  and **Move** do the same. The top default counselor that answers writes the
+  synthesis), and whether it's ready right now or why not
   (server offline, not signed in). **Seating** keeps that order, or shuffles
   the default council for each council (past 5 defaults, a random 5 sit), so
   no one model always has the last word. **Add counselors** lists models from each

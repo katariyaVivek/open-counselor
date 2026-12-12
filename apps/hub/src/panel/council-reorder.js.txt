@@ -1,0 +1,266 @@
+// Council page: reorder counselors by dragging. Press and hold a card (touch),
+// press and drag it (mouse), or grab its ⠿ handle; let go and the new order is
+// saved at once. The handle also moves a card with the up and down arrow keys.
+// Served as /panel/council.js. Without it the page keeps its ↑/↓ buttons and
+// seat picker, which this script hides.
+(() => {
+  "use strict";
+  const list = document.querySelector(".council-list");
+  if (!list || !window.fetch) return;
+  const CARD = ".card[data-id]";
+  const cards = () => [...list.children].filter((el) => el.matches(CARD));
+  if (cards().length < 2) return;
+  list.classList.add("js-reorder");
+
+  const HOLD_MS = 320; // press this long on a card (touch) to pick it up
+  const SLOP = 8; // moving further first means the finger is scrolling
+  const EDGE = 72; // dragging this close to the top or bottom scrolls the page
+  const INTERACTIVE = "select, input, textarea, a, label, summary, button:not(.grip)";
+
+  const toast = document.createElement("div");
+  toast.className = "reorder-toast";
+  toast.setAttribute("role", "status");
+  document.body.append(toast);
+  let toastTimer = 0;
+  const say = (text) => {
+    toast.textContent = text;
+    toast.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove("show"), 1800);
+  };
+
+  const order = () => cards().map((c) => c.dataset.id);
+  let saved = order().join(",");
+  let saving = 0;
+
+  /** Seat numbers, and (when seating follows the order) who writes the synthesis. */
+  function renumber() {
+    const all = cards();
+    all.forEach((c, i) => {
+      const rank = c.querySelector(".rank");
+      if (rank) rank.textContent = String(i + 1);
+    });
+    if (list.dataset.seating === "ordered") {
+      const top = all.find((c) => c.dataset.default === "1" && c.dataset.ready === "1");
+      for (const c of all) {
+        const mark = c.querySelector(".synth");
+        if (mark) mark.hidden = c !== top;
+      }
+    }
+  }
+
+  /** Moves cards in the DOM, then animates the others from where they were. */
+  function flip(mutate, skip) {
+    const before = new Map(cards().map((c) => [c, c.offsetTop]));
+    mutate();
+    for (const c of cards()) {
+      const d = c === skip ? 0 : before.get(c) - c.offsetTop;
+      if (!d) continue;
+      c.style.transition = "none";
+      c.style.transform = `translateY(${d}px)`;
+      void c.offsetHeight; // apply the start position before animating
+      c.style.transition = "transform .18s ease";
+      c.style.transform = "";
+    }
+  }
+
+  async function save() {
+    const now = order().join(",");
+    if (now === saved) return;
+    const mine = ++saving;
+    try {
+      const res = await fetch("/panel/council/order", { method: "POST", body: new URLSearchParams({ order: now }), credentials: "same-origin" });
+      if (res.status !== 204) throw new Error(`status ${res.status}`);
+      if (mine === saving) {
+        saved = now;
+        say("Order saved");
+      }
+    } catch {
+      say("Couldn't save the order; reloading…");
+      setTimeout(() => location.reload(), 1200);
+    }
+  }
+
+  // ---------- dragging ----------
+
+  let drag = null; // { card, startY (page px), y (client px), byPointer }
+  let pending = null; // a touch held on a card, not yet picked up
+
+  function pickUp(card, clientY, byPointer) {
+    drag = { card, startY: clientY + scrollY, y: clientY, byPointer, pinned: 0 };
+    card.classList.add("dragging");
+    card.style.transition = "none";
+    card.style.transform = "scale(1.02)";
+    if (navigator.vibrate) navigator.vibrate(12);
+    requestAnimationFrame(autoScroll);
+  }
+
+  /**
+   * How far the held card sits from its place, kept within the list: a card
+   * dragged past the end would make the page taller, and scrolling at the edge
+   * would then never stop. Records which end the card is pinned to.
+   */
+  function offset(card) {
+    const all = cards();
+    const first = all[0];
+    const last = all[all.length - 1];
+    const min = first.offsetTop - card.offsetTop;
+    const max = last.offsetTop + last.offsetHeight - card.offsetHeight - card.offsetTop;
+    const dy = drag.y + scrollY - drag.startY;
+    drag.pinned = dy <= min ? -1 : dy >= max ? 1 : 0;
+    return Math.min(max, Math.max(min, dy));
+  }
+
+  /**
+   * Follows the pointer; swaps with a neighbour once the card's leading edge
+   * passes the neighbour's middle (so even the last seat is reachable when the
+   * card is kept within the list).
+   */
+  function follow() {
+    const { card } = drag;
+    let dy = offset(card);
+    for (;;) {
+      const top = card.offsetTop + dy;
+      const bottom = top + card.offsetHeight;
+      const prev = card.previousElementSibling;
+      const next = card.nextElementSibling;
+      let move = null;
+      if (prev && prev.matches(CARD) && top < prev.offsetTop + prev.offsetHeight / 2) move = () => prev.before(card);
+      else if (next && next.matches(CARD) && bottom > next.offsetTop + next.offsetHeight / 2) move = () => next.after(card);
+      if (!move) break;
+      const was = card.offsetTop;
+      flip(move, card);
+      drag.startY += card.offsetTop - was; // keep the card under the finger
+      dy = offset(card);
+      renumber();
+    }
+    card.style.transform = `translateY(${dy}px) scale(1.02)`;
+  }
+
+  function autoScroll() {
+    if (!drag) return;
+    const { y, pinned } = drag;
+    let step = y < EDGE ? -Math.ceil((EDGE - y) / 5) : y > innerHeight - EDGE ? Math.ceil((y - innerHeight + EDGE) / 5) : 0;
+    // Once the card has reached that end of the list, scroll only until it is in view.
+    const r = drag.card.getBoundingClientRect();
+    if ((step < 0 && pinned < 0 && r.top >= 0) || (step > 0 && pinned > 0 && r.bottom <= innerHeight)) step = 0;
+    if (step) {
+      scrollBy(0, step);
+      follow();
+    }
+    requestAnimationFrame(autoScroll);
+  }
+
+  function drop() {
+    if (!drag) return;
+    const { card } = drag;
+    drag = null;
+    card.classList.remove("dragging");
+    card.style.transition = "transform .18s ease";
+    card.style.transform = "";
+    card.addEventListener("transitionend", () => (card.style.transition = ""), { once: true });
+    save();
+  }
+
+  function cancelPending() {
+    if (pending) clearTimeout(pending.timer);
+    pending = null;
+  }
+
+  // Mouse anywhere on a card (once it moves a little), or the handle with any pointer.
+  list.addEventListener("pointerdown", (e) => {
+    const card = e.target.closest(CARD);
+    if (!card || drag || e.button !== 0) return;
+    const onGrip = !!e.target.closest(".grip");
+    if (!onGrip && (e.pointerType !== "mouse" || e.target.closest(INTERACTIVE))) return;
+    const id = e.pointerId;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    let started = false;
+    if (onGrip) {
+      e.preventDefault();
+      started = true;
+      pickUp(card, y0, true);
+    }
+    const move = (ev) => {
+      if (ev.pointerId !== id) return;
+      if (!started) {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
+        started = true;
+        pickUp(card, y0, true);
+      }
+      ev.preventDefault();
+      drag.y = ev.clientY;
+      follow();
+    };
+    const up = (ev) => {
+      if (ev.pointerId !== id) return;
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+      removeEventListener("pointercancel", up);
+      if (started) drop();
+    };
+    addEventListener("pointermove", move, { passive: false });
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
+  });
+
+  // Touch: press and hold a card to pick it up; moving first scrolls as usual.
+  list.addEventListener(
+    "touchstart",
+    (e) => {
+      if (drag || e.touches.length !== 1) return cancelPending();
+      const card = e.target.closest(CARD);
+      if (!card || e.target.closest(".grip") || e.target.closest(INTERACTIVE)) return;
+      const t = e.touches[0];
+      pending = {
+        x: t.clientX,
+        y: t.clientY,
+        timer: setTimeout(() => {
+          const p = pending;
+          pending = null;
+          pickUp(card, p.y, false);
+        }, HOLD_MS),
+      };
+    },
+    { passive: true },
+  );
+  document.addEventListener(
+    "touchmove",
+    (e) => {
+      const t = e.touches[0];
+      if (pending) {
+        if (Math.hypot(t.clientX - pending.x, t.clientY - pending.y) > SLOP) cancelPending();
+        return;
+      }
+      if (!drag || drag.byPointer) return;
+      e.preventDefault(); // the card is held: don't scroll
+      drag.y = t.clientY;
+      follow();
+    },
+    { passive: false },
+  );
+  const touchEnd = () => {
+    cancelPending();
+    if (drag && !drag.byPointer) drop();
+  };
+  document.addEventListener("touchend", touchEnd);
+  document.addEventListener("touchcancel", touchEnd);
+  list.addEventListener("contextmenu", (e) => {
+    if (pending || drag) e.preventDefault();
+  });
+
+  // Keyboard: the handle moves its card with the arrow keys.
+  list.addEventListener("keydown", (e) => {
+    const grip = e.target.closest(".grip");
+    if (!grip || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    const card = grip.closest(CARD);
+    const sib = e.key === "ArrowUp" ? card.previousElementSibling : card.nextElementSibling;
+    if (!sib || !sib.matches(CARD)) return;
+    flip(() => (e.key === "ArrowUp" ? sib.before(card) : sib.after(card)));
+    renumber();
+    grip.focus();
+    save();
+  });
+})();

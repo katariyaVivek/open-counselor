@@ -178,7 +178,7 @@ describe("seating", () => {
     expect((await order())[0]).toBe(last);
     let page = await (await p.get("/panel/council")).text();
     expect(page).toContain('<option value="1" selected>Seat 1 (top)</option>');
-    expect(page).toContain("· writes the synthesis");
+    expect(page).toContain('<span class="synth"> · writes the synthesis');
 
     const firsts = async () => {
       const seen = new Set<string>();
@@ -198,10 +198,64 @@ describe("seating", () => {
     expect(new Set([...shuffledOrders].map((o) => o.split(",").sort().join(","))).size).toBe(1); // same counselors, new order
     page = await (await p.get("/panel/council")).text();
     expect(page).toContain("Seating is shuffled");
-    expect(page).not.toContain("· writes the synthesis");
+    expect(page).not.toContain('<span class="synth"> · writes the synthesis');
 
     await p.post("/panel/council/seating", { seating: "ordered" });
     expect((await firsts()).size).toBe(1);
+    for (const id of await order()) await p.post("/panel/council/update", { id, action: "remove" });
+    r.ws.close(1000, "done");
+  });
+
+  it("saves the order a counselor was dragged into, and refuses an order that doesn't match the council", async () => {
+    const p = await panel();
+    const r = await connectRunner(TEST_RUNNER_TOKEN);
+    await r.welcome;
+    for (const [model, effort] of [["fake-big", "low"], ["fake-big", "high"], ["fake-small", "low"]]) {
+      await p.post("/panel/council/add", { source: "cli:codex", model, effort, in_default: "1" });
+    }
+    const order = async () => (await db.prepare("SELECT id FROM counselor_configs ORDER BY position").all<{ id: string }>()).results.map((x) => x.id);
+    const before = await order();
+
+    // The page loads the drag script, and only this page lets scripts run, from the hub itself.
+    const res = await p.get("/panel/council");
+    const page = await res.text();
+    expect(page).toContain('<script src="/panel/council.js" defer></script>');
+    expect(page).toContain(`<div class="card" data-id="${before[0]}" data-default="1" data-ready="1">`);
+    expect(page).toContain('class="grip" aria-label="Move Fake Big · low: drag, or use the up and down arrow keys"');
+    const csp = res.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).not.toContain("unsafe-inline'; script");
+    expect((await p.get("/panel/connections")).headers.get("content-security-policy")).not.toContain("script-src");
+    const js = await p.get("/panel/council.js");
+    expect(js.status).toBe(200);
+    expect(js.headers.get("content-type")).toContain("text/javascript");
+    expect(await js.text()).toContain('fetch("/panel/council/order"');
+    expect((await hub.fetch(new Request(`${BASE}/panel/council.js`, { redirect: "manual" }))).status).toBe(303); // panel login first
+
+    const dragged = [before[2], before[0], before[1]];
+    const saved = await p.post("/panel/council/order", { order: dragged.join(",") });
+    expect(saved.status).toBe(204);
+    expect(await order()).toEqual(dragged);
+    const events = await db.prepare("SELECT detail FROM config_events WHERE event = 'counselors_reordered'").all<{ detail: string }>();
+    expect(events.results.at(-1)?.detail).toContain(dragged.join('","'));
+
+    // Missing, repeated or unknown ids: nothing changes, and the page is told to reload.
+    for (const bad of [dragged.slice(0, 2), [dragged[0], dragged[0], dragged[1]], [...dragged.slice(0, 2), "no-such-counselor"], []]) {
+      const refused = await p.post("/panel/council/order", { order: bad.join(",") });
+      expect(refused.status).toBe(409);
+      expect(await order()).toEqual(dragged);
+    }
+    const cross = await hub.fetch(
+      new Request(`${BASE}/panel/council/order`, {
+        method: "POST",
+        body: new URLSearchParams({ order: before.join(",") }),
+        headers: { origin: "https://evil.example", "content-type": "application/x-www-form-urlencoded" },
+        redirect: "manual",
+      }),
+    );
+    expect(cross.status).toBe(403);
+    expect(await order()).toEqual(dragged);
+
     for (const id of await order()) await p.post("/panel/council/update", { id, action: "remove" });
     r.ws.close(1000, "done");
   });

@@ -14,8 +14,11 @@ export { CouncilSession } from "./session.js";
 
 const mcpHandler = createMcpHandler(createServer, { route: "/mcp" });
 
-/** The MCP SDK's limit on a request body; images sent inline as base64 count against it. */
-export const MCP_MAX_BODY = 4 * 1024 * 1024;
+/**
+ * The MCP SDK's limit on a request body; images sent inline as base64 count against it.
+ * Not exported: wrangler dev treats every named export of the entry module as an entrypoint.
+ */
+const MCP_MAX_BODY = 4 * 1024 * 1024;
 
 /** A request over the SDK's limit, answered here so the seeker learns why and what to do instead. */
 function tooLarge(bytes: number): Response {

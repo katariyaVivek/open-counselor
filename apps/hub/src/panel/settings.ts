@@ -17,6 +17,7 @@ import {
   revokeRunnerToken,
   setCounselorDefault,
   setCounselorEffort,
+  setCounselorOrder,
   setSeating,
   type ApiKeyInfo,
   type ApiProvider,
@@ -33,7 +34,9 @@ import type { HubEnv } from "../env.js";
 import type { LoginRecord, OnlineRunner } from "../runners.js";
 import { agentsSections, handleAgents } from "./agents.js";
 import { back, flash, str } from "./forms.js";
-import { html, page, timeAgo, type Raw } from "./html.js";
+import { html, page, PANEL_CSP, timeAgo, type Raw } from "./html.js";
+// Drag-to-reorder for the Council page, served as /panel/council.js.
+import reorderScript from "./council-reorder.js.txt";
 
 /**
  * Settings pages: pick counselors (model + effort + order + default council),
@@ -53,6 +56,10 @@ export async function handleSettings(request: Request, env: HubEnv, url: URL, pa
   if (path === "/panel/council") return post ? null : councilPage(env, url);
   if (path === "/panel/council/update" && post) return updateCounselor(env, await request.formData());
   if (path === "/panel/council/seating" && post) return updateSeating(env, await request.formData());
+  if (path === "/panel/council/order" && post) return saveOrder(env, await request.formData());
+  if (path === "/panel/council.js" && !post) {
+    return new Response(reorderScript, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" } });
+  }
   if (path === "/panel/council/add") return post ? addCounselor(env, await request.formData()) : addPage(env, url);
   if (path === "/panel/connections") return post ? null : connectionsPage(env, url);
   if (path === "/panel/connections/keys" && post) return addKey(env, await request.formData());
@@ -168,13 +175,13 @@ async function councilPage(env: HubEnv, url: URL): Promise<Response> {
     const listed = effortsFor(s);
     const efforts = c.effort && !listed.includes(c.effort) ? [...listed, c.effort] : listed;
     const source = c.source === "runner" ? CLI_NAMES[c.provider as RunnerCli] ?? c.provider : PROVIDERS[c.provider as ApiProvider]?.name ?? c.provider;
-    return html`<div class="card">
+    return html`<div class="card" data-id="${c.id}" data-default="${c.inDefault ? "1" : "0"}" data-ready="${s.available ? "1" : "0"}">
       <div class="turn-head">
-        <strong><span class="rank">${i + 1}</span>${c.modelName}</strong>
+        <strong><button type="button" class="grip" aria-label="Move ${c.modelName}${c.effort ? ` · ${c.effort}` : ""}: drag, or use the up and down arrow keys">⠿</button><span class="rank">${i + 1}</span>${c.modelName}</strong>
         <span>${c.inDefault ? html`<span class="pill accent">default council</span>` : html`<span class="pill mode">on request</span>`}
           ${s.available ? html`<span class="pill ok">ready</span>` : html`<span class="pill warn">${s.reason}</span>`}</span>
       </div>
-      <div class="small muted">${source}${c.typed ? " · typed in" : ""} · id <code>${c.id}</code>${moderator && moderator.config.id === c.id ? " · writes the synthesis" : ""}</div>
+      <div class="small muted">${source}${c.typed ? " · typed in" : ""} · id <code>${c.id}</code><span class="synth"${moderator && moderator.config.id === c.id ? "" : " hidden"}> · writes the synthesis</span></div>
       <form class="controls" method="post" action="/panel/council/update">
         <input type="hidden" name="id" value="${c.id}">
         ${efforts.length
@@ -185,14 +192,16 @@ async function councilPage(env: HubEnv, url: URL): Promise<Response> {
             <button class="small ghost" name="action" value="effort">Save effort</button>`
           : html`<span class="small muted">No reasoning effort setting</span>`}
         <button class="small ghost" name="action" value="${c.inDefault ? "undefault" : "default"}">${c.inDefault ? "Remove from default" : "Add to default"}</button>
-        <button class="small ghost" name="action" value="up" ${i === 0 ? "disabled" : ""} aria-label="Move up">↑</button>
-        <button class="small ghost" name="action" value="down" ${i === statuses.length - 1 ? "disabled" : ""} aria-label="Move down">↓</button>
-        ${statuses.length > 2
-          ? html`<select name="seat" aria-label="Seat">
-              ${statuses.map((_, n) => html`<option value="${n + 1}" ${n === i ? "selected" : ""}>Seat ${n + 1}${n === 0 && seating === "ordered" ? " (top)" : ""}</option>`)}
-            </select>
-            <button class="small ghost" name="action" value="seat">Move</button>`
-          : ""}
+        <span class="reorder-fallback">
+          <button class="small ghost" name="action" value="up" ${i === 0 ? "disabled" : ""} aria-label="Move up">↑</button>
+          <button class="small ghost" name="action" value="down" ${i === statuses.length - 1 ? "disabled" : ""} aria-label="Move down">↓</button>
+          ${statuses.length > 2
+            ? html`<select name="seat" aria-label="Seat">
+                ${statuses.map((_, n) => html`<option value="${n + 1}" ${n === i ? "selected" : ""}>Seat ${n + 1}${n === 0 && seating === "ordered" ? " (top)" : ""}</option>`)}
+              </select>
+              <button class="small ghost" name="action" value="seat">Move</button>`
+            : ""}
+        </span>
         <button class="small danger" name="action" value="remove">Remove</button>
       </form>
     </div>`;
@@ -225,15 +234,27 @@ async function councilPage(env: HubEnv, url: URL): Promise<Response> {
           ${inDefault.length > MAX_COUNCIL
             ? html`<p class="notice">${inDefault.length} counselors are in the default council; ${seating === "ordered" ? `only the first ${MAX_COUNCIL} ready ones sit` : `a random ${MAX_COUNCIL} of the ready ones sit each time`}.</p>`
             : ""}
-          ${statuses.map(card)}`
+          <div class="council-list" data-seating="${seating}">
+            <p class="small muted reorder-hint">Press and hold a counselor, then drag it to a new seat (on a computer, just drag). The order saves when you let go.</p>
+            ${statuses.map(card)}
+          </div>
+          <script src="/panel/council.js" defer></script>`
         : html`<div class="card"><p><b>No counselors yet.</b></p><p class="muted">Connect a subscription or an API key, then pick the models you want and how hard each should think.</p></div>`}
       <div class="controls">
         <a class="button" href="/panel/council/add">Add counselors</a>
         <a class="button ghost small" href="/panel/counselors">Usage stats</a>
       </div>
     `,
-    { nav: "council" },
+    // The drag-to-reorder script, and the request it saves the order with.
+    { nav: "council", headers: { "content-security-policy": PANEL_CSP.replace("default-src 'none';", "default-src 'none'; script-src 'self'; connect-src 'self';") } },
   );
+}
+
+/** Saves the order a drag left (the Council page script); 204, or 409 if the list changed meanwhile. */
+async function saveOrder(env: HubEnv, form: FormData): Promise<Response> {
+  const ids = str(form, "order", 32_000).split(",").filter(Boolean);
+  if (!(await setCounselorOrder(env.DB, ids))) return new Response("The council changed; reload the page.", { status: 409, headers: { "cache-control": "no-store" } });
+  return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
 }
 
 async function updateCounselor(env: HubEnv, form: FormData): Promise<Response> {

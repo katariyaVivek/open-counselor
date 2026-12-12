@@ -222,6 +222,16 @@ export async function moveCounselorTo(db: D1Database, id: string, seat: number, 
   return true;
 }
 
+/** Sets the whole order at once (a drag in the panel). False if `ids` isn't exactly the current counselors. */
+export async function setCounselorOrder(db: D1Database, ids: string[]): Promise<boolean> {
+  const current = (await listCounselorConfigs(db)).map((c) => c.id);
+  if (ids.length !== current.length || new Set(ids).size !== ids.length || !ids.every((id) => current.includes(id))) return false;
+  if (ids.every((id, n) => id === current[n])) return true;
+  await db.batch(ids.map((cid, n) => db.prepare("UPDATE counselor_configs SET position = ? WHERE id = ?").bind(n + 1, cid)));
+  await recordConfigEvent(db, "counselors_reordered", "council", { order: ids });
+  return true;
+}
+
 /**
  * How the default council is seated: "ordered" keeps the panel's order (the
  * first ready counselor that answers writes the synthesis; past the size limit

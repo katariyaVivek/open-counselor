@@ -129,10 +129,12 @@ export function formatTokens(n: number | null | undefined): string {
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
 }
 
+/** No scripts by default; the Council page adds its own drag-to-reorder script. */
+export const PANEL_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
 const SECURITY_HEADERS: Record<string, string> = {
   "content-type": "text/html; charset=utf-8",
-  "content-security-policy":
-    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  "content-security-policy": PANEL_CSP,
   "x-content-type-options": "nosniff",
   // same-origin (not no-referrer): with no-referrer, browsers send `Origin: null` on
   // form posts, which the same-origin check would reject.
@@ -250,6 +252,15 @@ input[type=text]{flex:1;min-width:0}
 .stack label{font-size:14px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
 .big-code{font-size:28px;font-weight:700;letter-spacing:.08em;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .copy{user-select:all;-webkit-user-select:all;word-break:break-all;white-space:pre-wrap}
+.reorder-fallback{display:contents}.js-reorder .reorder-fallback{display:none}
+.reorder-hint,.grip{display:none}.js-reorder .reorder-hint{display:block;margin:4px 0 0}
+.js-reorder .grip{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin:0 4px 0 -6px;padding:0;border:0;background:none;color:var(--muted);font-size:18px;line-height:1;cursor:grab;touch-action:none;vertical-align:middle}
+.js-reorder .grip:focus-visible{outline:2px solid var(--accent);border-radius:6px}
+.js-reorder > .card{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;cursor:grab}
+.js-reorder > .card :is(select,button:not(.grip),input,a){cursor:auto}
+.card.dragging{position:relative;z-index:5;cursor:grabbing;box-shadow:0 14px 34px rgba(0,0,0,.28);border-color:var(--accent)}
+.reorder-toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:8px 16px;border-radius:999px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:10}
+.reorder-toast.show{opacity:1}
 .rank{display:inline-block;min-width:24px;height:24px;line-height:24px;text-align:center;border-radius:999px;background:var(--bg);font-size:13px;font-weight:700;margin-right:6px}
 .ok-note{border-left:3px solid var(--ok);padding:8px 12px;background:var(--card);border-radius:6px;font-size:14px}
 textarea{font:inherit;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--fg);width:100%;box-sizing:border-box;min-height:96px;resize:vertical}
