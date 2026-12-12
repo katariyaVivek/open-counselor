@@ -158,6 +158,41 @@ describe("API keys", () => {
   });
 });
 
+describe("typed models", () => {
+  it("adds a model or effort a server's list doesn't show yet, and runs it", async () => {
+    const p = await panel();
+    const r = await connectRunner(TEST_RUNNER_TOKEN);
+    await r.welcome;
+    const page = await (await p.get("/panel/council/add?source=cli%3Acodex")).text();
+    expect(page).toContain("Not in the list? Type a model id");
+    expect(page).toContain('<option value="max">');
+
+    // Picked from the list, an unknown model or effort is refused; typed in, it's accepted.
+    expect(flashOf(await p.post("/panel/council/add", { source: "cli:codex", model: "gpt-brand-new", in_default: "0" }))).toContain("isn't offered");
+    expect(flashOf(await p.post("/panel/council/add", { source: "cli:codex", model: "gpt-brand-new", effort: "Bad Effort!", typed: "1", in_default: "0" }))).toContain("isn't valid");
+    expect(flashOf(await p.post("/panel/council/add", { source: "cli:codex", model: "gpt-brand-new", effort: "persistent", typed: "1", in_default: "0" }))).toContain("Added gpt-brand-new · persistent");
+    expect(flashOf(await p.post("/panel/council/add", { source: "cli:codex", model: "fake-small", effort: "ultra", typed: "1", in_default: "0" }))).toContain("Added Fake Small · ultra");
+    const rows = (await db.prepare("SELECT id, typed, efforts FROM counselor_configs WHERE model IN ('gpt-brand-new', 'fake-small') AND effort IN ('persistent', 'ultra') ORDER BY model DESC").all<{ id: string; typed: number; efforts: string }>()).results;
+    expect(rows.map((x) => [x.typed, JSON.parse(x.efforts)])).toEqual([
+      [1, ["low", "high", "max", "persistent"]],
+      [0, ["low", "ultra"]],
+    ]);
+
+    const council = await (await p.get("/panel/council")).text();
+    const card = council.slice(council.indexOf("gpt-brand-new"), council.indexOf("</div>\n    </div>", council.indexOf("gpt-brand-new")));
+    expect(card).toContain("ready");
+    expect(council).toContain("typed in");
+    expect(council).not.toContain("This model is no longer offered");
+
+    const client = await mcp();
+    const res = await client.callTool({ name: "convene", arguments: { ...kase, counselors: [rows[0].id, "mock-a"], wait_seconds: 20 } });
+    expect((res.structuredContent as Structured).opinions.find((o) => o.counselor === rows[0].id)?.content).toContain("fake says: gpt-brand-new at persistent effort");
+    expect(r.turns.at(-1)).toMatchObject({ cli: "codex", model: "gpt-brand-new", effort: "persistent" });
+    for (const x of rows) await p.post("/panel/council/update", { id: x.id, action: "remove" });
+    r.ws.close(1000, "done");
+  });
+});
+
 describe("servers", () => {
   it("creates a one-time setup command whose token connects a runner, and revokes it", async () => {
     const p = await panel();

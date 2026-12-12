@@ -229,9 +229,11 @@ npx wrangler deploy --config wrangler.local.jsonc --env=""
 The hub is then at `https://open-counselor-hub.<your-subdomain>.workers.dev`.
 Check `GET /health`, open `/panel` and follow **Get started**.
 
-Counselor models are configured in `wrangler.jsonc` (`WORKERS_AI_MODELS`,
-`GEMINI_MODEL`). Model catalogs change; adjust the ids there if one is retired,
-then run `npm run setup` again.
+Counselors are picked in the panel (**Council → Add counselors**), from each
+provider's live model list. The optional built-in ones in `wrangler.jsonc`
+(`WORKERS_AI_MODELS`, `GEMINI_MODEL`, which defaults to the
+`gemini-flash-latest` alias) are the only model ids kept in config; adjust them
+there if one is retired, then run `npm run setup` again.
 
 ## Connect an agent
 
@@ -402,8 +404,13 @@ JavaScript.
   the **default council**, its position (↑/↓; the top default counselor that
   answers writes the synthesis), and whether it's ready right now or why not
   (server offline, not signed in). **Add counselors** lists models from each
-  connection: your subscription's models via a server, or a provider's models
-  via an API key.
+  connection as the provider reports them today: your subscription's models via
+  a server (Codex's live catalog, `agy models`), a provider's models via an API
+  key, Workers AI's from Cloudflare's catalog. Nothing is hard-coded, so a new
+  model shows up when the provider offers it. For one a list doesn't show yet,
+  **Type a model id** (and, if you like, an effort) on any source. A server's
+  Codex only sees the models its version supports; the panel says when it's
+  behind and gives the update command.
 - **Connections:**
   - **Agents:** a token per agent, shown once with its setup command; rounds
     today, last used, revoke.

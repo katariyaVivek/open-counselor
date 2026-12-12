@@ -1,4 +1,4 @@
-import { EFFORT_NAME, MODEL_SLUG, RUNNER_CLIS, type CliModel, type RunnerCli } from "@open-counselor/core";
+import { API_MODEL_ID, EFFORT_NAME, MODEL_SLUG, RUNNER_CLIS, type CliModel, type RunnerCli } from "@open-counselor/core";
 import {
   addApiKey,
   addCounselorConfig,
@@ -124,7 +124,7 @@ async function modelsFor(env: HubEnv, source: Source, runners: OnlineRunner[]): 
   if (source.kind === "runner") return runnerModels(runners, source.cli!);
   const cred = source.keyId && keysSecretReady(env.KEYS_SECRET) ? await getApiCredential(env.DB, env.KEYS_SECRET, source.keyId) : null;
   if (source.keyId && !cred) throw new Error("This key can't be read. Is the hub's KEYS_SECRET set?");
-  return listProviderModels(source.provider!, cred?.key || null, fetch, cred?.baseUrl);
+  return listProviderModels(source.provider!, cred?.key || null, fetch, cred?.baseUrl, env.AI);
 }
 
 /** Tells the owner a server's Codex is too old to be offered the newest models. */
@@ -136,8 +136,11 @@ function codexUpdateNotice(origin: string, runner: string, u: CodexUpdate): Raw 
   </div>`;
 }
 
-/** A model typed in by hand for a custom provider. */
-const manualModel = (slug: string): CliModel => ({ slug, name: slug, efforts: CUSTOM_EFFORTS });
+/** Efforts to suggest for a typed model: every effort the source's models list, else the common three. */
+function effortSuggestions(models: CliModel[]): string[] {
+  const seen = [...new Set(models.flatMap((m) => m.efforts))];
+  return seen.length ? seen : CUSTOM_EFFORTS;
+}
 
 // ---------- Council ----------
 
@@ -158,7 +161,8 @@ async function councilPage(env: HubEnv, url: URL): Promise<Response> {
 
   const card = (s: (typeof statuses)[number], i: number) => {
     const c = s.config;
-    const efforts = effortsFor(s);
+    const listed = effortsFor(s);
+    const efforts = c.effort && !listed.includes(c.effort) ? [...listed, c.effort] : listed;
     const source = c.source === "runner" ? CLI_NAMES[c.provider as RunnerCli] ?? c.provider : PROVIDERS[c.provider as ApiProvider]?.name ?? c.provider;
     return html`<div class="card">
       <div class="turn-head">
@@ -166,7 +170,7 @@ async function councilPage(env: HubEnv, url: URL): Promise<Response> {
         <span>${c.inDefault ? html`<span class="pill accent">default council</span>` : html`<span class="pill mode">on request</span>`}
           ${s.available ? html`<span class="pill ok">ready</span>` : html`<span class="pill warn">${s.reason}</span>`}</span>
       </div>
-      <div class="small muted">${source} · id <code>${c.id}</code>${moderator && moderator.config.id === c.id ? " · writes the synthesis" : ""}</div>
+      <div class="small muted">${source}${c.typed ? " · typed in" : ""} · id <code>${c.id}</code>${moderator && moderator.config.id === c.id ? " · writes the synthesis" : ""}</div>
       <form class="controls" method="post" action="/panel/council/update">
         <input type="hidden" name="id" value="${c.id}">
         ${efforts.length
@@ -217,7 +221,7 @@ async function updateCounselor(env: HubEnv, form: FormData): Promise<Response> {
     if (effort !== null) {
       const runners = config.source === "runner" ? await onlineRunners(env) : [];
       const live = config.source === "runner" ? runnerModels(runners, config.provider as RunnerCli).find((m) => m.slug === config.model) : undefined;
-      const allowed = live?.efforts ?? config.efforts;
+      const allowed = [...(live?.efforts ?? config.efforts), ...(config.effort ? [config.effort] : [])];
       if (!EFFORT_NAME.test(effort) || !allowed.includes(effort)) return back("/panel/council", { err: `${config.modelName} doesn't support "${effort}".` });
     }
     const newId = await setCounselorEffort(env.DB, id, effort);
@@ -290,27 +294,26 @@ async function addPage(env: HubEnv, url: URL): Promise<Response> {
         </form>
       </div>`;
     };
-    const manualForm = selected.manual
-      ? html`<div class="card">
-          <div class="turn-head"><strong>Type a model id</strong><span class="small muted">exactly as the provider names it</span></div>
-          <form class="controls" method="post" action="/panel/council/add">
-            <input type="hidden" name="source" value="${selected.key}">
-            <input type="text" name="model" required maxlength="80" placeholder="e.g. llama-3.3-70b-versatile" aria-label="Model id">
-            <select name="effort" aria-label="Reasoning effort">
-              <option value="">No effort setting</option>
-              ${CUSTOM_EFFORTS.map((e) => html`<option value="${e}">${e}</option>`)}
-            </select>
-            <button class="small" name="in_default" value="1">Add to default council</button>
-            <button class="small ghost" name="in_default" value="0">Add, on request only</button>
-          </form>
-          <p class="small muted">Effort is sent as <code>reasoning_effort</code>; pick one only if the model supports it, or its answers will fail.</p>
-        </div>`
-      : "";
+    // Any source takes a typed model id and effort, for what its list doesn't show (yet).
+    const manualForm = html`<div class="card">
+        <div class="turn-head"><strong>${selected.manual || !models.length ? "Type a model id" : "Not in the list? Type a model id"}</strong><span class="small muted">exactly as ${selected.title} names it</span></div>
+        <form class="controls" method="post" action="/panel/council/add">
+          <input type="hidden" name="source" value="${selected.key}">
+          <input type="hidden" name="typed" value="1">
+          <input type="text" name="model" required maxlength="80" placeholder="e.g. ${models[0]?.slug ?? (selected.manual ? "llama-3.3-70b-versatile" : "model-id")}" aria-label="Model id">
+          <input type="text" name="effort" maxlength="16" list="typed-efforts" placeholder="effort (optional)" aria-label="Reasoning effort" style="max-width:10em">
+          <datalist id="typed-efforts">${effortSuggestions(models).map((e) => html`<option value="${e}"></option>`)}</datalist>
+          <button class="small" name="in_default" value="1">Add to default council</button>
+          <button class="small ghost" name="in_default" value="0">Add, on request only</button>
+        </form>
+        <p class="small muted">Use this for a model ${selected.kind === "runner" ? "the server's CLI" : "the provider"} offers that isn't listed here yet. Leave effort empty for the model's default; a typed effort is passed on as is${selected.kind === "api" ? html` (as <code>reasoning_effort</code>)` : ""}, so pick one the model supports or its answers will fail.</p>
+      </div>`;
+    const manualFirst = selected.manual || !models.length;
     body = html`
       <p class="muted"><b>${selected.title}</b> · ${selected.subtitle}. Add the same model more than once with different efforts if you like; each becomes its own counselor.</p>
       ${error ? html`<p class="notice">Couldn't list models: ${error}</p>` : ""}
       ${[...updates].map(([runner, u]) => codexUpdateNotice(url.origin, runner, u))}
-      ${manualForm}
+      ${manualFirst ? manualForm : ""}
       ${models.length > 12
         ? html`<form class="search" method="get" action="/panel/council/add">
             <input type="hidden" name="source" value="${selected.key}">
@@ -321,6 +324,7 @@ async function addPage(env: HubEnv, url: URL): Promise<Response> {
       ${selected.kind === "runner" && !q ? modelCard(null) : ""}
       ${shown.map(modelCard)}
       ${filtered.length > shown.length ? html`<p class="small muted">Showing ${shown.length} of ${filtered.length}. Filter to find others.</p>` : ""}
+      ${manualFirst ? "" : manualForm}
       ${!error && !models.length && selected.kind === "runner" ? html`<p class="small muted">The server hasn't reported a model list yet. Use the default model, or check back in a minute.</p>` : ""}
       ${selected.cli === "codex" && !updates.size
         ? html`<p class="small muted">These are the models your server's Codex offers; the list refreshes every 10 minutes. A model OpenAI just released may need the latest Codex: update the server from Connections.</p>`
@@ -337,23 +341,38 @@ async function addCounselor(env: HubEnv, form: FormData): Promise<Response> {
   if (!source) return there("That source isn't connected anymore.");
   if (source.blocked) return there(source.blocked);
 
+  // Typed in by hand: accepted even if the source's list doesn't (yet) show the model or effort.
+  // Custom providers also take model ids their list lacks, as they may list only some.
+  const typed = str(form, "typed", 1) === "1";
+  const anyModel = typed || source.manual === true;
   const slug = str(form, "model", 100) || null;
-  const effort = str(form, "effort", 20) || null;
-  if (slug !== null && !MODEL_SLUG.test(slug)) return there("That model name isn't valid.");
-  if (slug === null && source.kind !== "runner") return there("Pick a model.");
+  const effort = str(form, "effort", 20).toLowerCase() || null;
+  if (slug !== null && !(source.kind === "runner" ? MODEL_SLUG : API_MODEL_ID).test(slug)) return there("That model name isn't valid.");
+  if (effort !== null && !EFFORT_NAME.test(effort)) return there("That effort name isn't valid.");
+  if (slug === null && (anyModel || source.kind !== "runner")) return there(typed ? "Type a model id." : "Pick a model.");
 
   let model: CliModel | undefined;
+  let listed = true;
   if (slug !== null) {
+    let list: CliModel[] = [];
     try {
-      model = (await modelsFor(env, source, runners)).find((m) => m.slug === slug);
+      list = await modelsFor(env, source, runners);
     } catch (err) {
-      // Custom providers may not list models (or may list only some); typed ids are accepted.
-      if (!source.manual) return there(`Couldn't check the model: ${err instanceof Error ? err.message : err}`);
+      // Some providers don't list models (or list only some); typed ids are accepted.
+      if (!anyModel) return there(`Couldn't check the model: ${err instanceof Error ? err.message : err}`);
     }
-    if (!model && source.manual) model = manualModel(slug);
-    if (!model) return there(`${slug} isn't offered by ${source.title} anymore.`);
+    model = list.find((m) => m.slug === slug);
+    if (!model) {
+      if (!anyModel) return there(`${slug} isn't offered by ${source.title} anymore.`);
+      listed = false;
+      model = { slug, name: slug, efforts: effortSuggestions(list) };
+    }
   }
-  if (effort !== null && !(model?.efforts ?? []).includes(effort)) return there(`That model doesn't support "${effort}" effort.`);
+  let efforts = model?.efforts ?? [];
+  if (effort !== null && !efforts.includes(effort)) {
+    if (!typed) return there(`That model doesn't support "${effort}" effort.`);
+    efforts = [...efforts, effort];
+  }
 
   const id = await addCounselorConfig(env.DB, {
     source: source.kind,
@@ -362,7 +381,8 @@ async function addCounselor(env: HubEnv, form: FormData): Promise<Response> {
     model: slug,
     modelName: model?.name ?? `${source.title} default model`,
     effort,
-    efforts: model?.efforts ?? [],
+    efforts,
+    typed: !listed,
     inDefault: str(form, "in_default", 1) !== "0",
   });
   return back("/panel/council", { ok: `Added ${model?.name ?? "the default model"}${effort ? ` · ${effort}` : ""} as ${id}.` });

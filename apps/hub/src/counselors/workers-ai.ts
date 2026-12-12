@@ -1,6 +1,43 @@
-import { stripReasoning, toOpenAiMessages, type ChatMessage, type Counselor, type CounselorReply } from "@open-counselor/core";
+import { API_MODEL_ID, stripReasoning, toOpenAiMessages, type ChatMessage, type CliModel, type Counselor, type CounselorReply } from "@open-counselor/core";
 
 export const MAX_TOKENS = 6000;
+
+type CatalogEntry = { name?: unknown; description?: unknown; tags?: unknown; properties?: Array<{ property_id?: unknown; value?: unknown }> };
+type AiCatalog = { models?(params?: Record<string, unknown>): Promise<unknown> };
+
+/**
+ * Text models from Cloudflare's live catalog (the binding's `models()`), so a
+ * model Cloudflare adds shows up without a hub update. Classifiers tagged as
+ * moderation are left out; paid-plan models say so. Null if the catalog can't
+ * be read.
+ */
+export async function listWorkersAiModels(ai: Ai): Promise<CliModel[] | null> {
+  const catalog = ai as unknown as AiCatalog;
+  if (typeof catalog.models !== "function") return null;
+  let list: unknown;
+  try {
+    list = await catalog.models({ task: "Text Generation", per_page: 100 });
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(list)) return null;
+  const out: CliModel[] = [];
+  for (const m of list as CatalogEntry[]) {
+    const slug = typeof m?.name === "string" ? m.name : "";
+    if (!API_MODEL_ID.test(slug) || out.some((x) => x.slug === slug)) continue;
+    const tags = Array.isArray(m.tags) ? m.tags.map(String) : [];
+    if (tags.includes("moderation")) continue;
+    const props = new Map((Array.isArray(m.properties) ? m.properties : []).map((p) => [String(p?.property_id), p?.value]));
+    const paid = String(props.get("require_workers_paid")) === "true";
+    out.push({
+      slug,
+      name: `${workersAiCounselorId(slug)}${paid ? " (Workers Paid plan)" : ""}`,
+      description: typeof m.description === "string" ? m.description.slice(0, 200) : undefined,
+      efforts: [],
+    });
+  }
+  return out.length ? out : null;
+}
 
 type AiRunner = { run(model: string, input: Record<string, unknown>): Promise<unknown> };
 

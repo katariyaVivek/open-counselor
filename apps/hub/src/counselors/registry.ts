@@ -70,7 +70,7 @@ function availability(env: HubEnv, c: CounselorConfig, runners: OnlineRunner[]):
     if (!withCli.length) return runners.length ? `No connected server has ${CLI_NAMES[cli] ?? cli}` : "Your server is offline";
     const signedIn = withCli.filter((r) => r.clis.find((x) => x.cli === cli)?.loggedIn !== false);
     if (!signedIn.length) return `${CLI_NAMES[cli] ?? cli} isn't signed in`;
-    if (c.model) {
+    if (c.model && !c.typed) {
       const lists = signedIn.map((r) => r.clis.find((x) => x.cli === cli)!.models).filter((m) => m.length > 0);
       if (lists.length && !lists.some((m) => m.some((x) => x.slug === c.model))) return "This model is no longer offered";
     }

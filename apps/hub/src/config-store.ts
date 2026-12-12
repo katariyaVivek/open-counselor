@@ -21,6 +21,8 @@ export interface CounselorConfig {
   effort: string | null;
   /** Efforts the model supports, as last seen. */
   efforts: string[];
+  /** The model id was typed in by hand, so it isn't checked against the provider's list. */
+  typed: boolean;
   position: number;
   inDefault: boolean;
   createdAt: string;
@@ -94,6 +96,7 @@ type ConfigRow = {
   model_name: string;
   effort: string | null;
   efforts: string;
+  typed: number | null;
   position: number;
   in_default: number;
   created_at: string;
@@ -109,6 +112,7 @@ const toConfig = (r: ConfigRow): CounselorConfig => ({
   modelName: r.model_name,
   effort: r.effort,
   efforts: parseList(r.efforts),
+  typed: r.typed === 1,
   position: r.position,
   inDefault: r.in_default === 1,
   createdAt: r.created_at,
@@ -163,6 +167,7 @@ export interface NewCounselor {
   modelName: string;
   effort: string | null;
   efforts?: string[];
+  typed?: boolean;
   inDefault?: boolean;
 }
 
@@ -172,11 +177,11 @@ export async function addCounselorConfig(db: D1Database, c: NewCounselor): Promi
   const t = now();
   await db
     .prepare(
-      "INSERT INTO counselor_configs (id, source, provider, key_id, model, model_name, effort, efforts, position, in_default, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO counselor_configs (id, source, provider, key_id, model, model_name, effort, efforts, typed, position, in_default, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(id, c.source, c.provider, c.keyId ?? null, c.model, c.modelName.slice(0, 100), c.effort, JSON.stringify(c.efforts ?? []), (last?.p ?? 0) + 1, c.inDefault === false ? 0 : 1, t, t)
+    .bind(id, c.source, c.provider, c.keyId ?? null, c.model, c.modelName.slice(0, 100), c.effort, JSON.stringify(c.efforts ?? []), c.typed ? 1 : 0, (last?.p ?? 0) + 1, c.inDefault === false ? 0 : 1, t, t)
     .run();
-  await recordConfigEvent(db, "counselor_added", id, { provider: c.provider, model: c.model, effort: c.effort, default: c.inDefault !== false });
+  await recordConfigEvent(db, "counselor_added", id, { provider: c.provider, model: c.model, effort: c.effort, default: c.inDefault !== false, ...(c.typed ? { typed: true } : {}) });
   return id;
 }
 

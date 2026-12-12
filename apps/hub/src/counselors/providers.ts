@@ -2,7 +2,7 @@ import type { ChatMessage, CliModel, Counselor, CounselorReply } from "@open-cou
 import { stripReasoning, toOpenAiMessages } from "@open-counselor/core";
 import type { ApiCredential, ApiProvider } from "../config-store.js";
 import { toGeminiRequest } from "./gemini.js";
-import { workersAiCounselor } from "./workers-ai.js";
+import { listWorkersAiModels, workersAiCounselor } from "./workers-ai.js";
 
 /**
  * API-based counselors added from the panel: list a provider's models with a
@@ -68,8 +68,8 @@ export const PROVIDERS: Record<ApiProvider, ProviderInfo> = {
 /** Thrown when a provider refuses the key itself (as opposed to, say, not listing models). */
 export class KeyRejectedError extends Error {}
 
-/** Suggestions for Workers AI, which has no model-listing call on the binding. */
-export const WORKERS_AI_SUGGESTIONS: CliModel[] = [
+/** Shown only if Cloudflare's catalog can't be read. */
+export const WORKERS_AI_FALLBACK: CliModel[] = [
   { slug: "@cf/openai/gpt-oss-120b", name: "gpt-oss-120b", efforts: [] },
   { slug: "@cf/qwen/qwen3.8-27b", name: "Qwen 3.8 27B", efforts: [] },
   { slug: "@cf/meta/llama-4-scout-17b-16e-instruct", name: "Llama 4 Scout", efforts: [] },
@@ -82,6 +82,18 @@ const OPENAI_COMPAT: Record<"openrouter" | "openai", string> = {
 };
 
 const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";
+
+/*
+ * Lists are left as the provider returns them: a model is dropped only for
+ * what it is (embeddings, speech, images...), never for an unfamiliar name, so
+ * a model released today shows up today.
+ */
+/** Gemini models that answer through generateContent but not with text. */
+const GEMINI_NOT_TEXT = /(embedding|tts|image|audio|live|robotics|computer-use)/;
+/** OpenAI models that don't chat, or only through the Responses API (codex, -pro, deep research). */
+const OPENAI_NOT_CHAT = /(embedding|tts|transcribe|whisper|dall-e|image|sora|moderation|realtime|audio|search|computer-use|deep-research|codex|-pro\b|davinci|babbage|instruct)/;
+/** Chat models from before reasoning efforts; every other OpenAI model is offered efforts. */
+const OPENAI_NO_EFFORT = /^(ft:)?(gpt-3|gpt-4|chatgpt-)/;
 
 async function readJson(res: Response): Promise<any> {
   return res.json().catch(() => ({}));
@@ -104,8 +116,9 @@ export async function listProviderModels(
   key: string | null,
   fetchImpl: typeof fetch = fetch,
   baseUrl?: string | null,
+  ai?: Ai,
 ): Promise<CliModel[]> {
-  if (provider === "workers-ai") return WORKERS_AI_SUGGESTIONS;
+  if (provider === "workers-ai") return (ai ? await listWorkersAiModels(ai) : null) ?? WORKERS_AI_FALLBACK;
   if (provider === "custom") {
     if (!baseUrl) throw new Error("This connection has no base URL.");
     const res = await fetchImpl(`${baseUrl}/models`, { headers: authHeaders(key) });
@@ -126,15 +139,16 @@ export async function listProviderModels(
     if (!res.ok) throw apiError(provider, res, body);
     type M = { name?: string; displayName?: string; description?: string; supportedGenerationMethods?: string[]; thinking?: boolean };
     return ((body.models ?? []) as M[])
-      .filter((m) => m.name?.startsWith("models/gemini") && m.supportedGenerationMethods?.includes("generateContent"))
-      .filter((m) => !/(embedding|tts|image|audio|live|robotics)/.test(m.name ?? ""))
+      .filter((m) => m.name?.startsWith("models/") && m.supportedGenerationMethods?.includes("generateContent"))
+      .filter((m) => !GEMINI_NOT_TEXT.test(m.name ?? ""))
       .map((m) => ({
         slug: m.name!.replace(/^models\//, ""),
         name: m.displayName ?? m.name!,
         description: m.description?.slice(0, 200),
         efforts: m.thinking ? ["low", "high"] : [],
       }))
-      .sort((a, b) => b.slug.localeCompare(a.slug, "en", { numeric: true }));
+      // Gemini first, newest first; other families (Gemma...) after.
+      .sort((a, b) => Number(b.slug.startsWith("gemini")) - Number(a.slug.startsWith("gemini")) || b.slug.localeCompare(a.slug, "en", { numeric: true }));
   }
 
   const res = await fetchImpl(`${OPENAI_COMPAT[provider]}/models`, { headers: { authorization: `Bearer ${key}` } });
@@ -158,9 +172,9 @@ export async function listProviderModels(
   }
   return list
     .map((m) => m.id!)
-    .filter((id) => id && /^(gpt-|o\d|chatgpt-)/.test(id) && !/(audio|realtime|tts|transcribe|image|search|embedding|instruct)/.test(id))
+    .filter((id) => id && !OPENAI_NOT_CHAT.test(id))
     .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))
-    .map((id) => ({ slug: id, name: id, efforts: /^(o\d|gpt-[5-9])/.test(id) ? ["low", "medium", "high"] : [] }));
+    .map((id) => ({ slug: id, name: id, efforts: OPENAI_NO_EFFORT.test(id) ? [] : ["low", "medium", "high"] }));
 }
 
 export interface ApiCounselorSpec {

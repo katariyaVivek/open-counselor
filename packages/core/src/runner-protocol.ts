@@ -23,6 +23,8 @@ export type RunnerFeature = (typeof RUNNER_FEATURES)[number];
 
 /** Model and effort names: short and safe to pass as CLI arguments. */
 export const MODEL_SLUG = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,80}$/;
+/** API model ids, which never reach a command line: also Workers AI's "@cf/..." form. */
+export const API_MODEL_ID = /^@?[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$/;
 export const EFFORT_NAME = /^[a-z][a-z0-9_-]{0,15}$/;
 
 export interface CliModel {
